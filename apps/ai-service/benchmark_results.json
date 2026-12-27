@@ -1,0 +1,27 @@
+{
+  "total_samples": 1,
+  "face_detection_success_rate": 1.0,
+  "landmark_validity_rate": 1.0,
+  "analysis_p50_ms": 67.96,
+  "tryon_p50_ms": 97.11,
+  "tryon_p95_ms": 147.43,
+  "estimated_cpu_cost_per_1000_generations_usd": 0.08,
+  "samples": [
+    {
+      "sample": "portrait_1",
+      "resolution": "820x1024",
+      "face_detected": true,
+      "landmarks_count": 478,
+      "face_shape": "heart",
+      "quality_status": "good",
+      "hair_mask_coverage_ratio": 0.0153,
+      "analysis_ms": 67.96,
+      "hairstyle_tryon_ms": 49.4,
+      "colour_tryon_ms": 97.11,
+      "beard_tryon_ms": 147.43,
+      "identity_cosine_hairstyle": 1.0,
+      "identity_cosine_colour": 1.0,
+      "identity_cosine_beard": 0.99639
+    }
+  ]
+}
