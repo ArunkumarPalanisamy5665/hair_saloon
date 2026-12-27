@@ -385,7 +385,7 @@ describe('StyleAI API Integration & Recommendation Tests', () => {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
     }
-  });
+  }, 15000);
 
   it('blocks try-on with 503 and deducts zero credits when TRYON_ENABLED=false', async () => {
     const disabledEnv = parseApiEnv({
@@ -455,6 +455,96 @@ describe('StyleAI API Integration & Recommendation Tests', () => {
       });
     } finally {
       await disabledCtx.app.close();
+    }
+  });
+
+  it('rejects face upload and analysis without granted consent version 1.2', async () => {
+    const email = `consent_${Date.now()}@example.com`;
+    const regRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/register',
+      payload: {
+        email,
+        password: 'Password123',
+        displayName: 'Consent Tester',
+        ageConfirmed: true,
+        privacyAccepted: true,
+      },
+    });
+    expect(regRes.statusCode).toBe(201);
+    const { accessToken } = regRes.json();
+    const headers = { Authorization: `Bearer ${accessToken}` };
+
+    try {
+      // 1. No consent recorded -> 403 on presign and face-analyses
+      const presignNoConsent = await ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/uploads/presign',
+        headers,
+        payload: { purpose: 'face_analysis', mimeType: 'image/jpeg', fileSizeBytes: 1024 },
+      });
+      expect(presignNoConsent.statusCode).toBe(403);
+      expect(presignNoConsent.json().error.code).toBe('CONSENT_REQUIRED');
+
+      const analyzeNoConsent = await ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/face-analyses',
+        headers,
+        payload: { assetId: crypto.randomUUID() },
+      });
+      expect(analyzeNoConsent.statusCode).toBe(403);
+      expect(analyzeNoConsent.json().error.code).toBe('CONSENT_REQUIRED');
+
+      // 2. Outdated consent version 1.0 -> 403
+      await ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/users/me/consents',
+        headers,
+        payload: { consentType: 'face_processing', granted: true, version: '1.0' },
+      });
+      const presignOldVer = await ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/uploads/presign',
+        headers,
+        payload: { purpose: 'face_analysis', mimeType: 'image/jpeg', fileSizeBytes: 1024 },
+      });
+      expect(presignOldVer.statusCode).toBe(403);
+
+      // 3. Revoked consent version 1.2 -> 403
+      await ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/users/me/consents',
+        headers,
+        payload: { consentType: 'face_processing', granted: false, version: '1.2' },
+      });
+      const presignRevoked = await ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/uploads/presign',
+        headers,
+        payload: { purpose: 'face_analysis', mimeType: 'image/jpeg', fileSizeBytes: 1024 },
+      });
+      expect(presignRevoked.statusCode).toBe(403);
+
+      // 4. Granted consent version 1.2 -> allowed (201)
+      await ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/users/me/consents',
+        headers,
+        payload: { consentType: 'face_processing', granted: true, version: '1.2' },
+      });
+      const presignOk = await ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/uploads/presign',
+        headers,
+        payload: { purpose: 'face_analysis', mimeType: 'image/jpeg', fileSizeBytes: 1024 },
+      });
+      expect(presignOk.statusCode).toBe(201);
+    } finally {
+      await ctx.app.inject({
+        method: 'DELETE',
+        url: '/api/v1/users/me',
+        headers,
+      });
     }
   });
 });

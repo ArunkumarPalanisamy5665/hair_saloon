@@ -7,19 +7,23 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useFonts } from 'expo-font';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../src/state/auth-store';
-import { colors } from '../src/theme/tokens';
+import { useThemeColors, useThemeStore } from '../src/state/theme-store';
 
 const queryClient = new QueryClient();
 
 function RootNavigator() {
   const { hydrated, user, isGuest, hydrate } = useAuthStore();
+  const hydrateTheme = useThemeStore((s) => s.hydrate);
+  const mode = useThemeStore((s) => s.mode);
+  const themeColors = useThemeColors();
   const segments = useSegments();
   const router = useRouter();
-  const [fontsLoaded] = useFonts(Ionicons.font);
+  useFonts(Ionicons.font);
 
   useEffect(() => {
     void hydrate();
-  }, [hydrate]);
+    void hydrateTheme();
+  }, [hydrate, hydrateTheme]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -35,20 +39,31 @@ function RootNavigator() {
 
   if (!hydrated) {
     return (
-      <View style={{ flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center' }}>
-        <ActivityIndicator size="large" color={colors.primary} />
+      <View
+        style={{
+          flex: 1,
+          backgroundColor: themeColors.bg,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <ActivityIndicator size="large" color={themeColors.primary} />
       </View>
     );
   }
 
-  return <Slot />;
+  return (
+    <>
+      <StatusBar style={mode === 'light' ? 'dark' : 'light'} />
+      <Slot />
+    </>
+  );
 }
 
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
-        <StatusBar style="light" />
         <RootNavigator />
       </QueryClientProvider>
     </SafeAreaProvider>

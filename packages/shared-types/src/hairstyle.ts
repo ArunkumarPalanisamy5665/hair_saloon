@@ -45,7 +45,7 @@ export const HairstyleCreateSchema = z.object({
   stylingEffortMinutes: z.number().int().min(0).max(120).default(10),
   tags: z.array(z.string().max(40)).default([]),
   styleCategories: z.array(StyleCategorySchema).min(1).default(['unisex']),
-  referenceImageUrl: z.string().min(1),
+  referenceImageUrl: z.string().default(''),
   imageLicense: z.string().min(1).max(120).default('Unsplash License (commercial permitted)'),
   imageSource: z.string().min(1).max(80).default('unsplash'),
   imageAttribution: z.string().max(240).default(''),

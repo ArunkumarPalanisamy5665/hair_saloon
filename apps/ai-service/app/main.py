@@ -22,11 +22,13 @@ from app.model_registry import MODEL_REGISTRY
 from app.preprocessing import decode_image_with_exif
 from app.providers import ProviderManager, ProviderRequest
 from app.segmentation.hair_segmenter import HairSegmenter
+from app.sticker_maker import StickerGenerator, StickerOptions
 
 app = FastAPI(title="StyleAI Inference Service", version="2.0.0")
 
 analyzer = FaceAnalyzer()
 segmenter = HairSegmenter()
+sticker_generator = StickerGenerator()
 provider_manager = ProviderManager(segmenter=segmenter, analyzer=analyzer)
 
 
@@ -67,6 +69,44 @@ class TryOnRequest(BaseModel):
     hair_colour_hex: Optional[str] = Field(default=None, pattern="^#[0-9A-Fa-f]{6}$")
     colour_intensity: float = Field(default=0.65, ge=0.1, le=1.0)
     beard_style_slug: Optional[str] = None
+    use_ai_provider: Optional[bool] = None
+
+
+class StickerRequest(BaseModel):
+    image_base64: str = Field(..., min_length=32)
+    border_thickness: str = Field(default="thick", pattern="^(none|thin|thick)$")
+    border_color_hex: str = Field(default="#FFFFFF", pattern="^#[0-9A-Fa-f]{6}$")
+    caption: Optional[str] = Field(default=None, max_length=60)
+    output_format: str = Field(default="png", pattern="^(png|webp)$")
+
+
+@app.post("/sticker", dependencies=[Depends(verify_internal_key)])
+def create_sticker(req: StickerRequest) -> dict:
+    t0 = time.perf_counter()
+    img = decode_base64_image(req.image_base64)
+    try:
+        b64, mime, width, height = sticker_generator.create_sticker(
+            img,
+            StickerOptions(
+                border_thickness=req.border_thickness,
+                border_color_hex=req.border_color_hex,
+                caption=req.caption,
+                output_format=req.output_format,
+            ),
+        )
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "STICKER_FAILED", "message": str(exc)},
+        ) from exc
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    return {
+        "sticker_image_base64": b64,
+        "mime_type": mime,
+        "width": width,
+        "height": height,
+        "processing_ms": elapsed_ms,
+    }
 
 
 @app.get("/health")
@@ -198,6 +238,7 @@ def try_on(req: TryOnRequest) -> dict:
                 hair_colour_hex=req.hair_colour_hex,
                 colour_intensity=req.colour_intensity,
                 beard_style_slug=req.beard_style_slug,
+                use_ai_provider=req.use_ai_provider,
             )
         )
     except RuntimeError as exc:

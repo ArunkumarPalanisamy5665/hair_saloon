@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Image } from 'expo-image';
 import { Hairstyle, RecommendationItem } from '@styleai/shared-types';
+import { HairstyleThumb } from '../../src/components/HairstyleThumb';
+import { HomeBannerAd } from '../../src/components/HomeBannerAd';
 import {
   BottomSheetModal,
   Card,
@@ -13,10 +15,13 @@ import {
 } from '../../src/components/ui';
 import { apiClient } from '../../src/services/api';
 import { useAuthStore } from '../../src/state/auth-store';
-import { colors, radius, spacing } from '../../src/theme/tokens';
+import { useThemeColors } from '../../src/state/theme-store';
+import { radius, spacing, ThemeColors } from '../../src/theme/tokens';
 
 export default function HomeScreen() {
   const router = useRouter();
+  const c = useThemeColors();
+  const styles = useMemo(() => createStyles(c), [c]);
   const { user, isGuest, activeFaceShape, setSelectedTryOnHairstyleId } = useAuthStore();
   const [selectedStyle, setSelectedStyle] = useState<Hairstyle | null>(null);
 
@@ -51,7 +56,10 @@ export default function HomeScreen() {
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={[styles.container, { backgroundColor: c.bg }]}
+      contentContainerStyle={[styles.content, { paddingBottom: 112 }]}
+    >
       <View style={styles.headerRow}>
         <View style={{ flex: 1 }}>
           <PillBadge label={user ? 'Personal Studio' : 'Guest Mode'} tone="primary" />
@@ -110,6 +118,8 @@ export default function HomeScreen() {
         </View>
       )}
 
+      <HomeBannerAd />
+
       {user && (recsQuery.data?.items?.length ?? 0) > 0 && (
         <>
           <Text style={styles.sectionTitle}>
@@ -119,8 +129,8 @@ export default function HomeScreen() {
             {recsQuery.data!.items.map(({ hairstyle, score, reasons }) => (
               <Pressable key={hairstyle.id} onPress={() => setSelectedStyle(hairstyle)}>
                 <Card style={styles.recCard}>
-                  <Image source={{ uri: hairstyle.referenceImageUrl }} style={styles.recThumb} contentFit="cover" />
-                  <PillBadge label={`${score}% match`} tone="success" />
+                  <HairstyleThumb uri={hairstyle.referenceImageUrl} style={styles.recThumb} />
+                  {activeFaceShape && <PillBadge label={`${score}% match`} tone="success" />}
                   <Text style={styles.styleName} numberOfLines={1}>{hairstyle.name}</Text>
                   <Text style={styles.reasonHint} numberOfLines={2}>{reasons[0]}</Text>
                 </Card>
@@ -144,11 +154,7 @@ export default function HomeScreen() {
             onPress={() => setSelectedStyle(item)}
           >
             <Card style={styles.styleCard}>
-              <Image
-                source={{ uri: item.referenceImageUrl }}
-                style={styles.thumb}
-                contentFit="cover"
-              />
+              <HairstyleThumb uri={item.referenceImageUrl} style={styles.thumb} />
               <Text style={styles.styleName} numberOfLines={1}>
                 {item.name}
               </Text>
@@ -167,11 +173,7 @@ export default function HomeScreen() {
       >
         {selectedStyle && (
           <View style={{ gap: 12 }}>
-            <Image
-              source={{ uri: selectedStyle.referenceImageUrl }}
-              style={styles.sheetImg}
-              contentFit="cover"
-            />
+            <HairstyleThumb uri={selectedStyle.referenceImageUrl} style={styles.sheetImg} />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
               <PillBadge label={selectedStyle.length} tone="primary" />
               <PillBadge label={`${selectedStyle.maintenance} upkeep`} tone="gold" />
@@ -195,7 +197,8 @@ export default function HomeScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bg },
   content: { padding: spacing.md, paddingBottom: 40 },
   headerRow: { marginBottom: spacing.md },
@@ -234,4 +237,4 @@ const styles = StyleSheet.create({
   styleName: { color: colors.text, fontWeight: '700', fontSize: 14 },
   styleMeta: { color: colors.textMuted, fontSize: 11, textTransform: 'capitalize' },
   sheetImg: { width: '100%', height: 240, borderRadius: radius.md },
-});
+  });

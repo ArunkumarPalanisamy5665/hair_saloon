@@ -18,8 +18,10 @@ from app.providers.base import (
 )
 from app.providers.diffusion_provider import DiffusionInpaintProvider
 from app.providers.fal_provider import FalHairstyleProvider
+from app.providers.gemini_provider import GeminiHairstyleProvider
 from app.providers.landmark_provider import LandmarkCompositeProvider
 from app.providers.lightx_provider import LightXHairstyleProvider
+from app.providers.openai_provider import OpenAiHairstyleProvider
 from app.providers.youcam_provider import YouCamHairstyleProvider
 from app.segmentation.hair_segmenter import HairSegmenter
 
@@ -38,6 +40,8 @@ class ProviderManager:
         self._segmenter = segmenter
         self._analyzer = analyzer
         self._providers: Dict[str, HairstyleProvider] = {
+            "openai": OpenAiHairstyleProvider(),
+            "gemini": GeminiHairstyleProvider(),
             "fal": FalHairstyleProvider(),
             "youcam": YouCamHairstyleProvider(),
             "lightx": LightXHairstyleProvider(),
@@ -82,6 +86,10 @@ class ProviderManager:
     def _is_enabled(self, pid: str) -> bool:
         if pid in DISABLED_PROVIDERS:
             return False
+        if pid == "openai" and not settings.ai_enable_openai:
+            return False
+        if pid == "gemini" and not settings.ai_enable_gemini:
+            return False
         if pid == "fal" and not settings.ai_enable_fal:
             return False
         if pid == "landmark_composite" and not settings.ai_allow_local_compositor:
@@ -93,7 +101,7 @@ class ProviderManager:
         ordered: List[HairstyleProvider] = []
 
         if configured == "auto":
-            priority = ["fal", "sd15_inpainting"]
+            priority = ["openai", "gemini", "fal", "sd15_inpainting"]
             if settings.ai_allow_local_compositor:
                 priority.append("landmark_composite")
             for pid in priority:
@@ -123,8 +131,43 @@ class ProviderManager:
         return None
 
     def generate(self, req: ProviderRequest) -> ProviderResult:
-        # Hair-colour-only and beard-only use fast local masks cleanly
+        # Per-request toggle from the app:
+        # - use_ai_provider=True  -> force fal.ai (HD photorealistic AI; never silently fall back)
+        # - use_ai_provider=False -> force local compositor (previous free preview, zero API cost)
+        # - use_ai_provider=None  -> follow server defaults
+        if req.use_ai_provider is False:
+            if not settings.ai_allow_local_compositor:
+                raise RuntimeError(
+                    "Free local preview is disabled (set AI_ALLOW_LOCAL_COMPOSITOR=true)"
+                )
+            return self._providers["landmark_composite"].generate(req)
+
+        if req.use_ai_provider is True:
+            openai = self._providers.get("openai")
+            if openai and self._is_enabled("openai") and openai.health().available:
+                return openai.generate(req)
+            gemini = self._providers.get("gemini")
+            if gemini and self._is_enabled("gemini") and gemini.health().available:
+                return gemini.generate(req)
+            fal = self._providers.get("fal")
+            if fal and self._is_enabled("fal") and fal.health().available:
+                return fal.generate(req)
+            raise RuntimeError(
+                "HD AI Mode is not configured yet. Add OPENAI_API_KEY, GEMINI_API_KEY, or FAL_KEY in .env."
+            )
+
+        # When OpenAI, Gemini, or fal.ai is explicitly enabled and configured, route beard & hair_colour
+        # through photorealistic generative editing instead of flat local masks.
         if req.try_on_type in ("hair_colour", "beard"):
+            openai = self._providers.get("openai")
+            if openai and self._is_enabled("openai") and openai.health().available:
+                return openai.generate(req)
+            gemini = self._providers.get("gemini")
+            if gemini and self._is_enabled("gemini") and gemini.health().available:
+                return gemini.generate(req)
+            fal = self._providers.get("fal")
+            if fal and self._is_enabled("fal") and fal.health().available:
+                return fal.generate(req)
             return self._providers["landmark_composite"].generate(req)
 
         candidates = self._resolve_order()

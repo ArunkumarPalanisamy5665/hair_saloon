@@ -216,6 +216,38 @@ export function registerPlatformRoutes(
     return reply.send({ subscription: sub ?? null, ledger });
   });
 
+  app.post('/api/v1/subscriptions/me/reward-credit', { preHandler: [requireAuth] }, async (request, reply) => {
+    const userId = request.authUser!.id;
+    const updated = await db.transaction(async (tx) => {
+      const [sub] = await tx
+        .update(subscriptions)
+        .set({
+          creditsBalance: sql`${subscriptions.creditsBalance} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(eq(subscriptions.userId, userId))
+        .returning();
+
+      if (!sub) return null;
+
+      await tx.insert(creditLedger).values({
+        userId,
+        delta: 1,
+        reason: 'rewarded_ad_credit',
+      });
+
+      return sub;
+    });
+
+    if (!updated) {
+      return reply.status(404).send({
+        error: { code: 'SUBSCRIPTION_NOT_FOUND', message: 'Subscription not found' },
+      });
+    }
+
+    return reply.send({ subscription: updated, granted: 1 });
+  });
+
   app.post('/api/v1/subscriptions/checkout', { preHandler: [requireAuth] }, async (request, reply) => {
     const parsed = SubscriptionCheckoutSchema.safeParse(request.body);
     if (!parsed.success) {

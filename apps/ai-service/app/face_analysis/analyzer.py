@@ -119,37 +119,57 @@ class FaceAnalyzer:
     def _classify_face_shape(p: FaceProportions) -> Tuple[str, str]:
         """
         Deterministic, explainable geometric classification.
+        Checks distinct structural ratios (oblong, heart, diamond, square)
+        BEFORE the softer/generic round and oval buckets so wide-forehead
+        tapered (heart) and wide-cheekbone (diamond) faces are not swallowed
+        by round when length-to-width is compact.
         Returns (face_shape, explanation).
         """
         ltw = p.length_to_width_ratio
         ftj = p.forehead_to_jaw_ratio
         ctj = p.cheekbone_to_jaw_ratio
 
-        if ltw >= 1.52:
-            return (
-                "oblong",
-                "Your face length is noticeably longer than its cheekbone width, with relatively balanced forehead and jaw widths.",
+        if ltw >= 1.50:
+            shape = "oblong"
+            explanation = (
+                "Your face length is noticeably longer than its cheekbone width, with relatively balanced forehead and jaw widths."
             )
-        if ltw <= 1.24 and ctj >= 1.08:
-            return (
-                "round",
-                "Your face length and cheekbone width are close in proportion, with softer, curved jawline transitions.",
+            if ltw < 1.54:
+                explanation += " Borderline oblong / oval — ratios sit close to the threshold."
+            return shape, explanation
+        if ftj >= 1.18 and ctj >= 1.18:
+            shape = "heart"
+            explanation = (
+                "Your forehead and cheekbones are noticeably wider than your jawline, tapering toward the chin."
             )
-        if ltw <= 1.32 and ftj <= 1.08 and ctj <= 1.12:
-            return (
-                "square",
-                "Your forehead, cheekbones, and jawline share similar widths with a relatively compact length-to-width ratio.",
+            if ftj < 1.22 or ctj < 1.22:
+                runner = "round" if ltw <= 1.24 else "oval"
+                explanation += f" Borderline heart / {runner} — ratios sit close to the threshold; a straight-on eye-level photo gives the most consistent result."
+            return shape, explanation
+        if ltw > 1.24 and ctj >= 1.18 and p.cheekbone_width_px > p.forehead_width_px * 1.05:
+            shape = "diamond"
+            explanation = (
+                "Your cheekbones are the widest part of your face, with a slightly narrower forehead and jawline."
             )
-        if ftj >= 1.18 and ctj >= 1.14:
-            return (
-                "heart",
-                "Your forehead and cheekbones are noticeably wider than your jawline, tapering toward the chin.",
+            if ctj < 1.22 or ltw < 1.28:
+                explanation += " Borderline diamond / oval — ratios sit close to the threshold."
+            return shape, explanation
+        if ltw <= 1.32 and ftj <= 1.12 and ctj <= 1.14:
+            shape = "square"
+            explanation = (
+                "Your forehead, cheekbones, and jawline share similar widths with a relatively compact length-to-width ratio."
             )
-        if ctj >= 1.16 and p.cheekbone_width_px > p.forehead_width_px * 1.06:
-            return (
-                "diamond",
-                "Your cheekbones are the widest part of your face, with a slightly narrower forehead and jawline.",
+            if ftj > 1.09 or ctj > 1.11:
+                explanation += " Borderline square / oval — ratios sit close to the threshold."
+            return shape, explanation
+        if ltw <= 1.24 and ctj > 1.14:
+            shape = "round"
+            explanation = (
+                "Your face length and cheekbone width are close in proportion, with softer, curved jawline transitions."
             )
+            if ltw > 1.20:
+                explanation += " Borderline round / oval — ratios sit close to the threshold; a straight-on eye-level photo gives the most consistent result."
+            return shape, explanation
         return (
             "oval",
             "Your face length is gently longer than your cheekbone width, with balanced proportions between forehead and jaw.",
@@ -317,6 +337,8 @@ class FaceAnalyzer:
         yaw, pitch, roll = self._extract_euler_angles(matrix)
         if abs(yaw) > 22.0 or abs(pitch) > 20.0:
             issues.append("Head is turned too far from the camera. Face straight ahead for reliable measurements.")
+        elif abs(pitch) > 10.0:
+            issues.append("Head is tilted up or down slightly; hold the camera at eye level for the most consistent face-shape reading.")
 
         # Key MediaPipe FaceMesh indices (478-point topology):
         # 10 = top of forehead/hairline proxy, 152 = chin (menton)

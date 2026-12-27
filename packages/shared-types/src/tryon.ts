@@ -5,10 +5,12 @@ export const TryOnCreateRequestSchema = z.object({
   sourceAssetId: z.string().uuid(),
   type: TryOnTypeSchema,
   hairstyleId: z.string().uuid().optional(),
+  referenceAssetId: z.string().uuid().optional(),
   hairColourHex: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
   hairColourName: z.string().max(60).optional(),
   colourIntensity: z.number().min(0.1).max(1.0).default(0.65),
   beardStyleSlug: z.string().max(60).optional(),
+  useAiProvider: z.boolean().optional(),
   idempotencyKey: z.string().min(8).max(128).optional(),
 });
 export type TryOnCreateRequest = z.infer<typeof TryOnCreateRequestSchema>;

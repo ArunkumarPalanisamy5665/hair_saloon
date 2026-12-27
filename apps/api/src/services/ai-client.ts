@@ -36,6 +36,14 @@ export interface AiTryOnResult {
   ai_label: string;
 }
 
+export interface AiStickerResult {
+  sticker_image_base64: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  processing_ms: number;
+}
+
 export class AiServiceClient {
   constructor(
     private readonly baseUrl: string,
@@ -46,6 +54,41 @@ export class AiServiceClient {
     const res = await fetch(`${this.baseUrl}/health`);
     if (!res.ok) throw new Error(`AI service health check failed: ${res.status}`);
     return res.json() as Promise<{ status: string; device: string; diffusion_enabled: boolean }>;
+  }
+
+  async createSticker(params: {
+    imageBuffer: Buffer;
+    borderThickness: 'none' | 'thin' | 'thick';
+    borderColorHex: string;
+    caption?: string | null;
+    outputFormat?: 'png' | 'webp';
+  }): Promise<AiStickerResult> {
+    const res = await fetch(`${this.baseUrl}/sticker`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Internal-Key': this.internalKey,
+      },
+      body: JSON.stringify({
+        image_base64: params.imageBuffer.toString('base64'),
+        border_thickness: params.borderThickness,
+        border_color_hex: params.borderColorHex,
+        caption: params.caption ?? undefined,
+        output_format: params.outputFormat ?? 'png',
+      }),
+    });
+    if (!res.ok) {
+      let msg = `Sticker generation failed (${res.status})`;
+      try {
+        const body = (await res.json()) as { detail?: { message?: string } | string };
+        if (typeof body.detail === 'string') msg = body.detail;
+        else if (body.detail?.message) msg = body.detail.message;
+      } catch {
+        // ignore parse error
+      }
+      throw new Error(msg);
+    }
+    return res.json() as Promise<AiStickerResult>;
   }
 
   async analyzeFace(imageBuffer: Buffer): Promise<AiFaceAnalysisResult> {
@@ -74,6 +117,7 @@ export class AiServiceClient {
     hairColourHex?: string | null;
     colourIntensity?: number;
     beardStyleSlug?: string | null;
+    useAiProvider?: boolean;
   }): Promise<AiTryOnResult> {
     const res = await fetch(`${this.baseUrl}/try-on`, {
       method: 'POST',
@@ -93,6 +137,7 @@ export class AiServiceClient {
         hair_colour_hex: params.hairColourHex ?? undefined,
         colour_intensity: params.colourIntensity ?? 0.65,
         beard_style_slug: params.beardStyleSlug ?? undefined,
+        use_ai_provider: params.useAiProvider,
       }),
     });
 

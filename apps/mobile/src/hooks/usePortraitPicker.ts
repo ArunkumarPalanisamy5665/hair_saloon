@@ -12,10 +12,14 @@ export function usePortraitPicker() {
 
   const pickAndProcess = async (
     source: 'camera' | 'library',
-    options: { runFaceAnalysis?: boolean } = { runFaceAnalysis: true }
+    options: { runFaceAnalysis?: boolean; consentConfirmed?: boolean } = { runFaceAnalysis: true }
   ): Promise<{ uri: string; assetId: string; analysis?: FaceAnalysisResponse } | null> => {
     if (!user) {
       setError('Please sign in to upload and analyse portraits privately.');
+      return null;
+    }
+    if (!options.consentConfirmed) {
+      setError('Please tap Agree to face-processing consent before uploading a photo.');
       return null;
     }
 
@@ -60,11 +64,11 @@ export function usePortraitPicker() {
       }
 
       const asset = pickerResult.assets[0];
-      setStep('Recording explicit face-processing consent...');
+      setStep('Recording your face-processing consent...');
       await apiClient.post('/users/me/consents', {
         consentType: 'face_processing',
         granted: true,
-        version: '1.1',
+        version: '1.2',
       });
 
       const normalizedMime: 'image/jpeg' | 'image/png' | 'image/webp' =

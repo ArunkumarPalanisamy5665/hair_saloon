@@ -139,6 +139,9 @@ export const tryOnJobs = pgTable('try_on_jobs', {
   sourceAssetId: uuid('source_asset_id')
     .notNull()
     .references(() => uploadedAssets.id, { onDelete: 'cascade' }),
+  referenceAssetId: uuid('reference_asset_id').references(() => uploadedAssets.id, {
+    onDelete: 'set null',
+  }),
   resultAssetId: uuid('result_asset_id').references(() => uploadedAssets.id, {
     onDelete: 'set null',
   }),

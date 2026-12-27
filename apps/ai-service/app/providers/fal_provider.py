@@ -63,15 +63,45 @@ def _decode_image_from_url_or_data_uri(url: str, client: httpx.Client) -> np.nda
     return out_bgr
 
 
+BEARD_PROMPT_MAP: dict[str, str] = {
+    "clean-shaven": "clean-shaven smooth jawline with no beard and no moustache",
+    "designer-stubble": "even natural 2-3mm designer stubble beard framing the jawline with realistic fine hair texture",
+    "short-boxed-beard": "neat short boxed beard with crisp cheek lines and tapered jaw definition with realistic hair strands",
+    "full-groomed-beard": "full groomed natural beard with balanced volume and realistic dense facial hair strands",
+    "classic-goatee": "classic trimmed goatee framing the chin with realistic hair texture",
+    "tailored-moustache": "clean tailored natural moustache above the upper lip with realistic hair strands",
+}
+
+
+def build_beard_clause(beard_style_slug: str) -> str:
+    slug = beard_style_slug.lower()
+    add_moustache = "+moustache" in slug or "+mustache" in slug
+    base_slug = slug.replace("+moustache", "").replace("+mustache", "").strip()
+    base_desc = BEARD_PROMPT_MAP.get(base_slug, base_slug.replace("-", " "))
+    if add_moustache and base_slug not in ("clean-shaven", "tailored-moustache"):
+        return f"{base_desc}, paired with a neatly trimmed natural moustache"
+    return base_desc
+
+
 def build_hairstyle_prompt(req: ProviderRequest) -> str:
-    style_label = req.hairstyle_name or (req.hairstyle_slug or "natural hairstyle").replace("-", " ")
-    desc = f", {req.hairstyle_description.strip()}" if req.hairstyle_description else ""
-    colour = ""
-    if req.hair_colour_hex:
-        colour = f", dyed in {req.hair_colour_hex} tone"
+    parts: list[str] = []
+
+    if req.try_on_type in ("hairstyle", "combined") and (req.hairstyle_name or req.hairstyle_slug):
+        style_label = req.hairstyle_name or (req.hairstyle_slug or "natural hairstyle").replace("-", " ")
+        desc = f", {req.hairstyle_description.strip()}" if req.hairstyle_description else ""
+        parts.append(f"{style_label} hairstyle{desc}")
+
+    if req.try_on_type in ("hair_colour", "combined") and req.hair_colour_hex:
+        parts.append(f"hair dyed naturally in {req.hair_colour_hex} tone with realistic highlights and shine")
+
+    if req.try_on_type in ("beard", "combined") and req.beard_style_slug:
+        parts.append(build_beard_clause(req.beard_style_slug))
+
+    edit_instruction = "; ".join(parts) if parts else "subtle natural grooming refresh"
     return (
-        f"{style_label} hairstyle{desc}{colour}. "
-        "Keep the person's face, skin tone, eyes, eyebrows, expression, glasses, clothing, and background completely unchanged."
+        f"Apply: {edit_instruction}. "
+        "Keep the person's face shape, identity, skin tone, eyes, eyebrows, expression, glasses, ears, clothing, lighting, and background completely unchanged. "
+        "Produce a photorealistic portrait with natural hair strands and seamless skin blending."
     )
 
 

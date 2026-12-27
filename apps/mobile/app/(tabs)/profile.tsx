@@ -1,6 +1,9 @@
-import React, { useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Ionicons } from '@expo/vector-icons';
+import { FaceAnalysisResponse } from '@styleai/shared-types';
 import {
   BottomSheetModal,
   Card,
@@ -11,18 +14,26 @@ import {
 } from '../../src/components/ui';
 import { apiClient } from '../../src/services/api';
 import { useAuthStore } from '../../src/state/auth-store';
-import { colors, spacing } from '../../src/theme/tokens';
+import { useThemeColors, useThemeStore } from '../../src/state/theme-store';
+import { spacing, ThemeColors } from '../../src/theme/tokens';
 
 export default function ProfileScreen() {
+  const router = useRouter();
   const qc = useQueryClient();
+  const c = useThemeColors();
+  const styles = useMemo(() => createStyles(c), [c]);
+  const themeMode = useThemeStore((s) => s.mode);
+  const toggleThemeMode = useThemeStore((s) => s.toggleMode);
   const { user, signOut, activeFaceShape } = useAuthStore();
 
-  const [routineTitle, setRoutineTitle] = useState('');
   const [cutNotes, setCutNotes] = useState('');
   const [chatMsg, setChatMsg] = useState('');
   const [chatReply, setChatReply] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [exportJson, setExportJson] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const subQuery = useQuery({
     queryKey: ['subscription-me'],
@@ -42,15 +53,6 @@ export default function ProfileScreen() {
     enabled: !!user,
   });
 
-  const routinesQuery = useQuery({
-    queryKey: ['routines'],
-    queryFn: () =>
-      apiClient.get<{ items: Array<{ id: string; title: string; frequencyDays: number }> }>(
-        '/routines'
-      ),
-    enabled: !!user,
-  });
-
   const logsQuery = useQuery({
     queryKey: ['haircut-logs'],
     queryFn: () =>
@@ -60,19 +62,10 @@ export default function ProfileScreen() {
     enabled: !!user,
   });
 
-  const addRoutine = useMutation({
-    mutationFn: () =>
-      apiClient.post('/routines', {
-        title: routineTitle.trim(),
-        category: 'wash',
-        frequencyDays: 3,
-        steps: ['Gentle shampoo', 'Conditioner 2 min'],
-      }),
-    onSuccess: () => {
-      setRoutineTitle('');
-      setFeedbackBanner('Grooming routine added!');
-      qc.invalidateQueries({ queryKey: ['routines'] });
-    },
+  const scanHistoryQuery = useQuery({
+    queryKey: ['face-analyses-history'],
+    queryFn: () => apiClient.get<{ items: FaceAnalysisResponse[] }>('/face-analyses'),
+    enabled: !!user,
   });
 
   const addCutLog = useMutation({
@@ -83,7 +76,7 @@ export default function ProfileScreen() {
       }),
     onSuccess: () => {
       setCutNotes('');
-      setFeedbackBanner('Haircut logged to your calendar!');
+      setFeedbackBanner('Haircut logged to your history!');
       qc.invalidateQueries({ queryKey: ['haircut-logs'] });
     },
   });
@@ -100,20 +93,21 @@ export default function ProfileScreen() {
     },
   });
 
-  const upgradeMutation = useMutation({
-    mutationFn: () =>
-      apiClient.post('/subscriptions/checkout', {
-        plan: 'premium_monthly',
-        platform: 'android',
-      }),
+  const deleteSavedMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      await Promise.all(ids.map((id) => apiClient.delete(`/saved-looks/${id}`)));
+    },
     onSuccess: () => {
-      setFeedbackBanner('Premium Monthly activated! 100 AI credits added to your account.');
-      qc.invalidateQueries({ queryKey: ['subscription-me'] });
+      setSelectedIds([]);
+      setSelectMode(false);
+      setFeedbackBanner('Selected looks removed.');
+      void qc.invalidateQueries({ queryKey: ['saved-looks'] });
     },
   });
 
   const exportData = async () => {
     const data = await apiClient.get<Record<string, unknown>>('/users/me/export');
+    setSettingsOpen(false);
     setExportJson(JSON.stringify(data, null, 2));
   };
 
@@ -133,10 +127,15 @@ export default function ProfileScreen() {
 
   if (!user) {
     return (
-      <View style={[styles.container, { padding: spacing.lg, justifyContent: 'center', gap: 16 }]}>
+      <View
+        style={[
+          styles.container,
+          { backgroundColor: c.bg, padding: spacing.lg, justifyContent: 'center', gap: 16 },
+        ]}
+      >
         <StateBanner
           type="info"
-          message="Sign in to access saved looks, grooming routines, haircut calendar, and privacy controls."
+          message="Sign in to view your saved looks, haircut log, and privacy controls."
         />
         <PrimaryButton title="Go to Sign In" onPress={signOut} />
       </View>
@@ -144,69 +143,145 @@ export default function ProfileScreen() {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={[styles.container, { backgroundColor: c.bg }]}
+      contentContainerStyle={[styles.content, { paddingBottom: 112 }]}
+    >
       <View style={styles.profileHeader}>
         <View style={{ flex: 1 }}>
           <PillBadge label={subQuery.data?.subscription?.plan ?? 'free'} tone="gold" />
-          <Text style={styles.title}>{user.displayName}</Text>
-          <Text style={styles.muted}>{user.email}</Text>
+          <Text style={[styles.title, { color: c.text }]}>{user.displayName}</Text>
+          <Text style={[styles.muted, { color: c.textMuted }]}>
+            {activeFaceShape ? `Face shape: ${activeFaceShape.toUpperCase()}` : user.email}
+          </Text>
         </View>
-        <Card style={{ alignItems: 'center', paddingVertical: 10, paddingHorizontal: 14 }}>
-          <Text style={styles.creditsNum}>
+        <Card style={styles.creditsBox}>
+          <Text style={[styles.creditsNum, { color: c.primaryLight }]}>
             {subQuery.data?.subscription?.creditsBalance ?? '—'}
           </Text>
-          <Text style={styles.muted}>Credits</Text>
+          <Text style={[styles.muted, { color: c.textMuted }]}>Credits</Text>
         </Card>
+        <Pressable
+          style={[styles.settingsBtn, { backgroundColor: c.surface, borderColor: c.border }]}
+          onPress={() => setSettingsOpen(true)}
+        >
+          <Ionicons name="settings-outline" size={20} color={c.text} />
+        </Pressable>
       </View>
 
       {feedbackBanner && <StateBanner type="success" message={feedbackBanner} />}
 
       <Card style={styles.card}>
-        <Text style={styles.sectionTitle}>Saved Looks ({savedQuery.data?.items.length ?? 0})</Text>
-        {(savedQuery.data?.items ?? []).length === 0 ? (
-          <Text style={styles.itemText}>No saved looks yet — save a preview from Try-On.</Text>
-        ) : (
-          (savedQuery.data?.items ?? []).map((l) => (
-            <Text key={l.id} style={styles.itemText}>
-              • {l.title} ({l.collectionName})
+        <View style={styles.rowBetween}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Ionicons
+              name={themeMode === 'dark' ? 'moon' : 'sunny'}
+              size={20}
+              color={themeMode === 'dark' ? c.primaryLight : c.gold}
+            />
+            <View>
+              <Text style={styles.sectionTitle}>Appearance</Text>
+              <Text style={styles.muted}>
+                {themeMode === 'dark' ? 'Dark Mode active' : 'Light Mode active'}
+              </Text>
+            </View>
+          </View>
+          <Pressable
+            onPress={() => void toggleThemeMode()}
+            style={styles.selectBtn}
+          >
+            <Text style={styles.selectBtnText}>
+              {themeMode === 'dark' ? 'Switch to Light' : 'Switch to Dark'}
             </Text>
-          ))
+          </Pressable>
+        </View>
+      </Card>
+
+      <Card style={styles.card}>
+        <View style={styles.rowBetween}>
+          <Text style={styles.sectionTitle}>Saved Looks ({savedQuery.data?.items.length ?? 0})</Text>
+          {(savedQuery.data?.items.length ?? 0) > 0 && (
+            <Pressable
+              onPress={() => {
+                setSelectMode((v) => !v);
+                setSelectedIds([]);
+              }}
+              style={styles.selectBtn}
+            >
+              <Text style={styles.selectBtnText}>{selectMode ? 'Cancel' : 'Select'}</Text>
+            </Pressable>
+          )}
+        </View>
+        {(savedQuery.data?.items ?? []).length === 0 ? (
+          <Text style={styles.itemText}>
+            No saved looks yet — save a preview from Try-On to keep it ready for your barber.
+          </Text>
+        ) : (
+          <View style={styles.savedGrid}>
+            {(savedQuery.data?.items ?? []).map((l) => {
+              const checked = selectedIds.includes(l.id);
+              return (
+                <Pressable
+                  key={l.id}
+                  style={[styles.savedTile, checked && styles.savedTileChecked]}
+                  onPress={() => {
+                    if (!selectMode) return;
+                    setSelectedIds((prev) =>
+                      prev.includes(l.id) ? prev.filter((x) => x !== l.id) : [...prev, l.id]
+                    );
+                  }}
+                >
+                  <Text style={styles.savedTitle} numberOfLines={2}>
+                    {selectMode ? (checked ? '☑ ' : '☐ ') : ''}
+                    {l.title}
+                  </Text>
+                  <Text style={styles.savedMeta}>{l.collectionName}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
+        {selectMode && selectedIds.length > 0 && (
+          <View style={{ marginTop: 8 }}>
+            <PrimaryButton
+              title={`Delete Selected (${selectedIds.length})`}
+              variant="danger"
+              loading={deleteSavedMutation.isPending}
+              onPress={() => deleteSavedMutation.mutate(selectedIds)}
+            />
+          </View>
         )}
       </Card>
 
       <Card style={styles.card}>
-        <Text style={styles.sectionTitle}>Grooming Routines ({routinesQuery.data?.items.length ?? 0})</Text>
-        {(routinesQuery.data?.items ?? []).map((r) => (
-          <Text key={r.id} style={styles.itemText}>
-            • {r.title} (every {r.frequencyDays} days)
-          </Text>
-        ))}
-        <FieldInput
-          label="New Routine"
-          value={routineTitle}
-          onChangeText={setRoutineTitle}
-          placeholder="Curl hydration wash"
-        />
-        <PrimaryButton
-          title="Add Routine"
-          onPress={() => addRoutine.mutate()}
-          loading={addRoutine.isPending}
-          disabled={!routineTitle.trim()}
-        />
+        <View style={styles.rowBetween}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={styles.sectionTitle}>Face Scan History</Text>
+            <Text style={styles.muted}>
+              {scanHistoryQuery.data?.items.length ?? 0} saved scans
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => router.push('/scan-history')}
+            style={styles.selectBtn}
+          >
+            <Text style={styles.selectBtnText}>View History</Text>
+          </Pressable>
+        </View>
       </Card>
 
       <Card style={styles.card}>
-        <Text style={styles.sectionTitle}>Haircut Calendar ({logsQuery.data?.items.length ?? 0})</Text>
+        <Text style={styles.sectionTitle}>Haircut History ({logsQuery.data?.items.length ?? 0})</Text>
         {(logsQuery.data?.items ?? []).slice(0, 5).map((l) => (
           <Text key={l.id} style={styles.itemText}>
             • {l.cutDate}: {l.notes}
           </Text>
         ))}
         <FieldInput
-          label="Log Haircut Notes"
+          label="Log a trim or haircut"
           value={cutNotes}
           onChangeText={setCutNotes}
-          placeholder="Mid taper trim"
+          placeholder="Mid taper trim, #2 on sides"
         />
         <PrimaryButton
           title="Log Today's Haircut"
@@ -216,7 +291,7 @@ export default function ProfileScreen() {
       </Card>
 
       <Card style={styles.card}>
-        <Text style={styles.sectionTitle}>AI Grooming Assistant</Text>
+        <Text style={styles.sectionTitle}>AI Stylist Q&A</Text>
         <FieldInput
           label="Ask a style or grooming question"
           value={chatMsg}
@@ -224,7 +299,7 @@ export default function ProfileScreen() {
           placeholder="How should I style wavy hair?"
         />
         <PrimaryButton
-          title="Ask Assistant"
+          title="Ask Stylist"
           onPress={() => askStylist.mutate()}
           loading={askStylist.isPending}
           disabled={chatMsg.trim().length < 2}
@@ -232,19 +307,23 @@ export default function ProfileScreen() {
         {chatReply && <StateBanner type="info" message={chatReply} />}
       </Card>
 
-      <Card style={styles.card}>
-        <Text style={styles.sectionTitle}>Subscription & Privacy Controls</Text>
+      <BottomSheetModal
+        visible={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        title="Account & Privacy"
+      >
         <View style={{ gap: 10 }}>
+          <Text style={[styles.muted, { color: c.textMuted }]}>{user.email}</Text>
           <PrimaryButton
-            title="Upgrade to Premium (100 Credits/mo)"
-            onPress={() => upgradeMutation.mutate()}
-            loading={upgradeMutation.isPending}
+            title={themeMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            variant="secondary"
+            onPress={() => void toggleThemeMode()}
           />
           <PrimaryButton title="Export My Data (JSON)" variant="outline" onPress={exportData} />
           <PrimaryButton title="Sign Out" variant="secondary" onPress={signOut} />
           <PrimaryButton title="Delete Account & All Photos" variant="danger" onPress={deleteAccount} />
         </View>
-      </Card>
+      </BottomSheetModal>
 
       <BottomSheetModal
         visible={!!exportJson}
@@ -257,12 +336,59 @@ export default function ProfileScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: spacing.md, paddingBottom: 40 },
-  profileHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: spacing.md },
+  content: { padding: spacing.md, paddingBottom: 112 },
+  profileHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: spacing.md },
   title: { fontSize: 24, fontWeight: '800', color: colors.text, marginTop: 6 },
+  creditsBox: { alignItems: 'center', paddingVertical: 10, paddingHorizontal: 14 },
   creditsNum: { fontSize: 20, fontWeight: '800', color: colors.primaryLight },
+  settingsBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  selectBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, backgroundColor: colors.surfaceElevated },
+  selectBtnText: { color: colors.text, fontSize: 12, fontWeight: '700' },
+  savedGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 6 },
+  savedTile: {
+    width: '48%',
+    backgroundColor: colors.surfaceElevated,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 12,
+    gap: 4,
+  },
+  savedTileChecked: { borderWidth: 2, borderColor: colors.primary },
+  scanRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surfaceElevated,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 12,
+  },
+  metricsBox: {
+    backgroundColor: colors.surfaceElevated,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 12,
+    gap: 4,
+  },
+  metricLine: { color: colors.text, fontSize: 13, fontWeight: '600' },
+  savedTitle: { color: colors.text, fontSize: 13, fontWeight: '700' },
+  savedMeta: { color: colors.textMuted, fontSize: 11 },
   muted: { color: colors.textMuted, fontSize: 12, marginTop: 2 },
   card: { marginBottom: spacing.md, gap: 10 },
   sectionTitle: { fontSize: 16, fontWeight: '800', color: colors.text },
@@ -273,4 +399,4 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 16,
   },
-});
+  });

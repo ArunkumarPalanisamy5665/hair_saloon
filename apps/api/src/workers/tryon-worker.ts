@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs/promises';
+import path from 'path';
 import { Job, Queue, Worker } from 'bullmq';
 import { eq, sql } from 'drizzle-orm';
 import IORedis from 'ioredis';
@@ -11,6 +13,7 @@ export interface TryOnQueuePayload {
   jobId: string;
   userId: string;
   creditCost: number;
+  useAiProvider?: boolean;
 }
 
 export const TRY_ON_QUEUE_NAME = 'styleai-tryon-jobs';
@@ -18,7 +21,17 @@ export const TRY_ON_QUEUE_NAME = 'styleai-tryon-jobs';
 const referenceImageCache = new Map<string, { buffer: Buffer; expiresAt: number }>();
 
 async function fetchReferenceImageBuffer(url: string | null | undefined): Promise<Buffer | null> {
-  if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+  if (!url) return null;
+  const localMatch = url.match(/\/api\/v1\/assets\/hairstyles\/([a-z0-9-]+\.(?:png|jpg|jpeg|webp))$/i);
+  if (localMatch) {
+    try {
+      const localPath = path.resolve(process.cwd(), 'public', 'hairstyles', localMatch[1]);
+      return await fs.readFile(localPath);
+    } catch {
+      // fall through to HTTP fetch if needed
+    }
+  }
+  if (!url.startsWith('http://') && !url.startsWith('https://')) {
     return null;
   }
   const cached = referenceImageCache.get(url);
@@ -63,7 +76,7 @@ export function createTryOnWorker(
   return new Worker<TryOnQueuePayload>(
     TRY_ON_QUEUE_NAME,
     async (bullJob: Job<TryOnQueuePayload>) => {
-      const { jobId, userId, creditCost } = bullJob.data;
+      const { jobId, userId, creditCost, useAiProvider } = bullJob.data;
       const [job] = await db.select().from(tryOnJobs).where(eq(tryOnJobs.id, jobId)).limit(1);
       if (!job) return;
 
@@ -89,7 +102,20 @@ export function createTryOnWorker(
         let hairstyleName: string | null = null;
         let hairstyleDescription: string | null = null;
         let referenceImageBuffer: Buffer | null = null;
-        if (job.hairstyleId) {
+        if (job.referenceAssetId && (job.type === 'hairstyle' || job.type === 'combined')) {
+          const [refAsset] = await db
+            .select()
+            .from(uploadedAssets)
+            .where(eq(uploadedAssets.id, job.referenceAssetId))
+            .limit(1);
+          if (!refAsset || refAsset.status === 'deleted') {
+            throw new Error('Reference hairstyle image is no longer available');
+          }
+          referenceImageBuffer = await storage.getObject(refAsset.storageKey);
+          hairstyleSlug = 'custom-reference';
+          hairstyleName = 'Custom Reference Style';
+          hairstyleDescription = 'User-uploaded reference hairstyle';
+        } else if (job.hairstyleId) {
           const [hs] = await db
             .select()
             .from(hairstyles)
@@ -121,6 +147,7 @@ export function createTryOnWorker(
           hairColourHex: job.hairColourHex,
           colourIntensity: job.colourIntensity ?? 0.65,
           beardStyleSlug: job.beardStyleSlug,
+          useAiProvider,
         });
 
         const resultBuffer = Buffer.from(aiResult.result_image_base64, 'base64');

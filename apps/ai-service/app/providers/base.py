@@ -19,6 +19,7 @@ class ProviderRequest:
     hair_colour_hex: Optional[str] = None
     colour_intensity: float = 0.65
     beard_style_slug: Optional[str] = None
+    use_ai_provider: Optional[bool] = None
 
 
 @dataclass

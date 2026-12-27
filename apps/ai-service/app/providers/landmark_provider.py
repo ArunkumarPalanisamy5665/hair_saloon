@@ -212,14 +212,63 @@ class LandmarkCompositeProvider(HairstyleProvider):
         canvas_mask = cv2.GaussianBlur(canvas_mask, (11, 11), 3.0)
         canvas_mask = np.clip(canvas_mask, 0.0, 1.0)
 
-        # Small, safe old-hair removal outside the new hairstyle silhouette
-        old_only = ((hair_mask > 0.35) & (canvas_mask < 0.25) & (protected_face < 0.2)).astype(np.uint8) * 255
-        if np.any(old_only):
-            old_only = cv2.dilate(old_only, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
-            base_img = cv2.inpaint(bgr_image, old_only, 5, cv2.INPAINT_TELEA)
-        else:
-            base_img = bgr_image.copy()
+        # Sample real skin tone (forehead center + upper cheeks, avoiding glasses/hair)
+        skin_pts = []
+        for idx in (10, 151, 9, 108, 337, 116, 345, 50, 280):
+            px = int(np.clip(round(float(landmarks_px[idx][0])), 0, w - 1))
+            py = int(np.clip(round(float(landmarks_px[idx][1])), 0, h - 1))
+            patch = bgr_image[max(0, py - 3) : min(h, py + 4), max(0, px - 3) : min(w, px + 4)]
+            if patch.size > 0:
+                skin_pts.append(np.median(patch.reshape(-1, 3), axis=0))
+        skin_bgr = (
+            np.median(np.array(skin_pts, dtype=np.float32), axis=0)
+            if skin_pts
+            else np.array([150.0, 170.0, 195.0], dtype=np.float32)
+        )
 
+        # Build a clean head/forehead "bald base" zone (temple-to-temple above brows)
+        brow_y = float(min(landmarks_px[70][1], landmarks_px[300][1], landmarks_px[105][1], landmarks_px[334][1]))
+        head_cx = float((landmarks_px[234][0] + landmarks_px[454][0]) * 0.5)
+        head_rx = max(20.0, float(usr_w) * 0.58)
+        head_ry = max(24.0, float(usr_h) * 0.50)
+        head_cy = max(0.0, brow_y - head_ry * 0.32)
+
+        yy, xx = np.ogrid[:h, :w]
+        head_ell = (((xx - head_cx) / head_rx) ** 2 + ((yy - head_cy) / head_ry) ** 2 <= 1.0).astype(np.float32)
+        head_ell = cv2.GaussianBlur(head_ell, (17, 17), 5.0)
+        above_brow = np.clip((brow_y - yy.astype(np.float32)) / 18.0, 0.0, 1.0)
+        bald_zone = head_ell * above_brow
+
+        # Step 1: Replace old hair inside the forehead/head zone with a soft skin-tone bald base
+        # (prevents INPAINT_TELEA from smearing black hair across the forehead).
+        old_hair_mask = np.clip((hair_mask - 0.28) / 0.72, 0.0, 1.0)
+        old_hair_soft = cv2.GaussianBlur(old_hair_mask, (13, 13), 4.0)
+        bald_alpha = np.clip(old_hair_soft * bald_zone * (1.0 - protected_face), 0.0, 1.0)[..., None]
+
+        # Add gentle lighting gradient across the bald base so it doesn't look flat
+        gray_norm = cv2.GaussianBlur(
+            cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0,
+            (25, 25),
+            8.0,
+        )
+        skin_luma = max(0.15, float(np.mean(skin_bgr)) / 255.0)
+        shade_factor = np.clip(0.88 + (gray_norm - skin_luma) * 0.35, 0.78, 1.12)[..., None]
+        bald_layer = np.clip(skin_bgr.reshape(1, 1, 3) * shade_factor, 0.0, 255.0)
+        base_img_f = bgr_image.astype(np.float32) * (1.0 - bald_alpha) + bald_layer * bald_alpha
+        base_img = np.clip(base_img_f, 0.0, 255.0).astype(np.uint8)
+
+        # Clean only small outer-edge hair remnants against the wall/background (outside bald forehead zone)
+        outer_old = (
+            (hair_mask > 0.40)
+            & (canvas_mask < 0.22)
+            & (bald_zone < 0.15)
+            & (protected_face < 0.2)
+        ).astype(np.uint8) * 255
+        if np.any(outer_old):
+            outer_old = cv2.dilate(outer_old, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
+            base_img = cv2.inpaint(base_img, outer_old, 5, cv2.INPAINT_TELEA)
+
+        # Step 2: Blend the new hairstyle cleanly on top of the skin-tone bald base
         effective_mask = canvas_mask
 
         # Safe luminance matching
@@ -239,20 +288,25 @@ class LandmarkCompositeProvider(HairstyleProvider):
     ) -> np.ndarray:
         h, w = bgr_image.shape[:2]
         slug = beard_style_slug.lower()
-        if "clean" in slug:
+        add_moustache = "+moustache" in slug or "+mustache" in slug
+        base_slug = slug.replace("+moustache", "").replace("+mustache", "").strip()
+        if "clean" in base_slug:
             category = "clean"
-        elif "stubble" in slug:
+        elif "stubble" in base_slug:
             category = "stubble"
-        elif "goatee" in slug:
+        elif "goatee" in base_slug:
             category = "goatee"
-        elif "moustache" in slug or "mustache" in slug:
+        elif "moustache" in base_slug or "mustache" in base_slug:
             category = "moustache"
-        elif "full" in slug:
+        elif "full" in base_slug:
             category = "full"
         else:
             category = "short"
 
         beard_mask = HairSegmenter.get_beard_region_mask((h, w), landmarks_px, category)
+        if add_moustache and category not in ("moustache", "clean"):
+            moustache_mask = HairSegmenter.get_beard_region_mask((h, w), landmarks_px, "moustache")
+            beard_mask = np.maximum(beard_mask, moustache_mask)
         if category == "clean":
             cheek_pts = landmarks_px[[116, 345]].astype(np.int32)
             cheek_color = np.mean(
