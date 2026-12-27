@@ -183,11 +183,12 @@ def try_on(req: TryOnRequest) -> dict:
             },
         )
 
+    aligned_img = analysis.aligned_bgr if analysis.aligned_bgr is not None else img
     ref_bgr = decode_base64_image(req.reference_image_base64) if req.reference_image_base64 else None
     try:
         result = provider_manager.generate(
             ProviderRequest(
-                bgr_image=img,
+                bgr_image=aligned_img,
                 landmarks_px=analysis.landmarks_px,
                 try_on_type=req.try_on_type,
                 hairstyle_slug=req.hairstyle_slug,

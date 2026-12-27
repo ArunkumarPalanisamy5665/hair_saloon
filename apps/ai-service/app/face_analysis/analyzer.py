@@ -62,6 +62,8 @@ class FaceAnalysisOutput:
     quality_report: QualityReport
     landmarks_px: Optional[np.ndarray]  # shape (478, 2)
     model_version: str
+    aligned_bgr: Optional[np.ndarray] = None
+    rotation_degrees: int = 0
 
 
 class FaceAnalyzer:
@@ -259,7 +261,7 @@ class FaceAnalyzer:
         elif brightness_score > 235.0:
             issues.append("Image is overexposed; avoid harsh direct lighting.")
 
-        result, primary_idx, face_count, face_area_ratio, _rot_deg, aligned_bgr = (
+        result, primary_idx, face_count, face_area_ratio, rot_deg, aligned_bgr = (
             self._detect_with_orientation_recovery(bgr_image)
         )
         h, w = aligned_bgr.shape[:2]
@@ -286,6 +288,8 @@ class FaceAnalyzer:
                 ),
                 landmarks_px=None,
                 model_version=MODEL_REGISTRY["mediapipe_face_landmarker"].version,
+                aligned_bgr=None,
+                rotation_degrees=0,
             )
 
         if face_count > 1:
@@ -381,4 +385,6 @@ class FaceAnalyzer:
             ),
             landmarks_px=pts,
             model_version=MODEL_REGISTRY["mediapipe_face_landmarker"].version,
+            aligned_bgr=aligned_bgr,
+            rotation_degrees=rot_deg,
         )

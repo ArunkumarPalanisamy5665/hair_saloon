@@ -31,6 +31,10 @@ export function App() {
   const [newDesc, setNewDesc] = useState('');
   const [newLength, setNewLength] = useState<'short' | 'medium' | 'long'>('short');
   const [newMaintenance, setNewMaintenance] = useState<'low' | 'medium' | 'high'>('medium');
+  const [newStyleCategory, setNewStyleCategory] = useState<'unisex' | 'masculine' | 'feminine'>('unisex');
+  const [newTexture, setNewTexture] = useState<'straight' | 'wavy' | 'curly' | 'coily' | 'any'>('straight');
+  const [newLicense, setNewLicense] = useState('Unsplash License (commercial permitted)');
+  const [newSource, setNewSource] = useState('unsplash');
   const [newImg, setNewImg] = useState(
     'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=600&q=80'
   );
@@ -116,11 +120,14 @@ export function App() {
         slug: newSlug || newName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
         description: newDesc || 'Curated studio hairstyle reference.',
         length: newLength,
-        textures: ['straight', 'wavy'],
+        textures: [newTexture],
+        styleCategories: [newStyleCategory],
         maintenance: newMaintenance,
         occasions: ['everyday', 'professional'],
         compatibleFaceShapes: ['oval', 'square', 'round'],
         referenceImageUrl: newImg,
+        imageLicense: newLicense,
+        imageSource: newSource,
         isPublished: true,
         isSampleCatalogue: true,
       }),
@@ -300,6 +307,38 @@ export function App() {
                 <option value="medium">Medium Maintenance</option>
                 <option value="high">High Maintenance</option>
               </select>
+              <select
+                value={newStyleCategory}
+                onChange={(e) => setNewStyleCategory(e.target.value as 'unisex' | 'masculine' | 'feminine')}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
+              >
+                <option value="unisex">Unisex</option>
+                <option value="masculine">Masculine</option>
+                <option value="feminine">Feminine</option>
+              </select>
+              <select
+                value={newTexture}
+                onChange={(e) => setNewTexture(e.target.value as 'straight' | 'wavy' | 'curly' | 'coily' | 'any')}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
+              >
+                <option value="straight">Straight</option>
+                <option value="wavy">Wavy</option>
+                <option value="curly">Curly</option>
+                <option value="coily">Coily</option>
+                <option value="any">Any Texture</option>
+              </select>
+              <input
+                placeholder="Image license"
+                value={newLicense}
+                onChange={(e) => setNewLicense(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
+              />
+              <input
+                placeholder="Image source (e.g. unsplash, studio)"
+                value={newSource}
+                onChange={(e) => setNewSource(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
+              />
               <input
                 placeholder="Reference Image URL"
                 value={newImg}
@@ -327,7 +366,8 @@ export function App() {
                   <tr>
                     <th className="p-3">Name</th>
                     <th className="p-3">Length</th>
-                    <th className="p-3">Maintenance</th>
+                    <th className="p-3">Style / Texture</th>
+                    <th className="p-3">License</th>
                     <th className="p-3">Status</th>
                     <th className="p-3 text-right">Actions</th>
                   </tr>
@@ -336,11 +376,14 @@ export function App() {
                   {(catalogueQuery.data?.items ?? []).map((item) => {
                     const id = String(item.id);
                     const published = Boolean(item.isPublished);
+                    const cats = Array.isArray(item.styleCategories) ? item.styleCategories.join(', ') : 'unisex';
+                    const tex = Array.isArray(item.textures) ? item.textures.join(', ') : 'any';
                     return (
                       <tr key={id}>
                         <td className="p-3 font-medium">{String(item.name)}</td>
                         <td className="p-3 capitalize">{String(item.length)}</td>
-                        <td className="p-3 capitalize">{String(item.maintenance)}</td>
+                        <td className="p-3 text-xs capitalize">{cats} • {tex}</td>
+                        <td className="p-3 text-xs text-slate-400">{String(item.imageLicense ?? '—')}</td>
                         <td className="p-3">
                           <button
                             onClick={() => togglePublishMutation.mutate({ id, isPublished: published })}

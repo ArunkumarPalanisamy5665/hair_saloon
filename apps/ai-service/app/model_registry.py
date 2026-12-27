@@ -65,13 +65,13 @@ MODEL_REGISTRY: Dict[str, ModelEntry] = {
         source_url="internal://colour_preview/recolor",
     ),
     "styleai_geometry_hair_transfer": ModelEntry(
-        name="StyleAI Landmark-Aligned Hairstyle & Beard Compositor",
-        version="1.0.0",
+        name="StyleAI Landmark-Aligned Compositor (Non-Generative Preview)",
+        version="2.1.0",
         purpose="Landmark-warped hairstyle and facial-hair preview with strict inner-face preservation",
         code_license="Proprietary / In-House",
         weight_license="N/A (OpenCV + MediaPipe landmarks)",
         commercial_approved=True,
-        source_url="internal://hairstyle_transfer/transformer",
+        source_url="internal://providers/landmark_provider",
     ),
     "sd15_inpainting_ip_adapter": ModelEntry(
         name="Stable Diffusion v1.5 Inpainting + IP-Adapter",

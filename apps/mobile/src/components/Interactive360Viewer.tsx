@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Animated,
   PanResponder,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -12,40 +12,44 @@ import { Image } from 'expo-image';
 import { colors, radius } from '../theme/tokens';
 
 export const TURNAROUND_ANGLES = [
-  { deg: 0, shortLabel: '0°', name: 'Front' },
-  { deg: 45, shortLabel: '45°', name: 'Front-R' },
-  { deg: 90, shortLabel: '90°', name: 'Right' },
-  { deg: 135, shortLabel: '135°', name: 'Back-R' },
-  { deg: 180, shortLabel: '180°', name: 'Back' },
-  { deg: 225, shortLabel: '225°', name: 'Back-L' },
-  { deg: 270, shortLabel: '270°', name: 'Left' },
-  { deg: 315, shortLabel: '315°', name: 'Front-L' },
+  { deg: 0, shortLabel: 'Front', name: 'Front' },
+  { deg: 315, shortLabel: 'Front-L', name: 'Front-Left' },
+  { deg: 270, shortLabel: 'Left', name: 'Left' },
+  { deg: 45, shortLabel: 'Front-R', name: 'Front-Right' },
+  { deg: 90, shortLabel: 'Right', name: 'Right' },
+  { deg: 180, shortLabel: 'Back', name: 'Back' },
 ] as const;
 
 export type TurnaroundAngleDeg = (typeof TURNAROUND_ANGLES)[number]['deg'];
 
+export type AngleImageSource = 'captured' | 'ai_generated';
+
 interface Interactive360ViewerProps {
-  /** Map of angle degrees to URI (works with just a single 0° photo; no extra uploads required) */
+  /** Map of angle degrees to real image URIs (never duplicated/mirrored to fake angles) */
   angleImages: Partial<Record<TurnaroundAngleDeg, string>>;
+  /** Optional map labeling whether each angle is a captured photo or an AI-generated approximate view */
+  angleSources?: Partial<Record<TurnaroundAngleDeg, AngleImageSource>>;
   height?: number;
   label?: string;
   isGenerating?: boolean;
   generatingLabel?: string;
   onExpandPress?: () => void;
-  /** Optional legacy callback — unused in single-photo mode */
+  /** Called when the user taps a missing angle pill to capture a real photo for that angle */
   onCaptureAngle?: (deg: TurnaroundAngleDeg) => void;
+  /** Lets the parent ScrollView disable vertical scrolling during horizontal angle drags */
+  onGestureActiveChange?: (active: boolean) => void;
 }
-
-const MAX_YAW = 34;
-const MAX_PITCH = 10;
 
 export function Interactive360Viewer({
   angleImages,
+  angleSources,
   height = 330,
   label,
   isGenerating = false,
   generatingLabel = 'Applying hairstyle...',
   onExpandPress,
+  onCaptureAngle,
+  onGestureActiveChange,
 }: Interactive360ViewerProps) {
   const availableAngles = useMemo(
     () => TURNAROUND_ANGLES.filter((a) => !!angleImages[a.deg]),
@@ -53,18 +57,14 @@ export function Interactive360Viewer({
   );
 
   const [currentDeg, setCurrentDeg] = useState<TurnaroundAngleDeg>(0);
-  const [autoRotate, setAutoRotate] = useState(false);
-  const [yawDisplay, setYawDisplay] = useState(0);
 
-  const yawAnim = useRef(new Animated.Value(0)).current;
-  const pitchAnim = useRef(new Animated.Value(0)).current;
-  const startYawRef = useRef(0);
-  const startPitchRef = useRef(0);
   const dragAccumRef = useRef(0);
   const availableRef = useRef(availableAngles);
   availableRef.current = availableAngles;
   const currentDegRef = useRef(currentDeg);
   currentDegRef.current = currentDeg;
+  const gestureCbRef = useRef(onGestureActiveChange);
+  gestureCbRef.current = onGestureActiveChange;
 
   useEffect(() => {
     if (!angleImages[currentDeg] && availableAngles.length > 0) {
@@ -72,180 +72,152 @@ export function Interactive360Viewer({
     }
   }, [angleImages, availableAngles, currentDeg]);
 
-  // Smooth auto-rotate sweep from a single photo (or step across angles if backend returns multiple)
-  useEffect(() => {
-    if (!autoRotate) return;
-
-    if (availableAngles.length > 1) {
-      const timer = setInterval(() => {
-        const list = availableRef.current;
-        const idx = list.findIndex((a) => a.deg === currentDegRef.current);
-        setCurrentDeg(list[(idx + 1) % list.length].deg);
-      }, 650);
-      return () => clearInterval(timer);
-    }
-
-    let cancelled = false;
-    const loop = () => {
-      if (cancelled) return;
-      Animated.sequence([
-        Animated.timing(yawAnim, { toValue: MAX_YAW, duration: 1100, useNativeDriver: true }),
-        Animated.timing(yawAnim, { toValue: -MAX_YAW, duration: 2200, useNativeDriver: true }),
-        Animated.timing(yawAnim, { toValue: 0, duration: 1100, useNativeDriver: true }),
-      ]).start(({ finished }) => {
-        if (finished && !cancelled) loop();
-      });
-    };
-    loop();
-    return () => {
-      cancelled = true;
-      yawAnim.stopAnimation();
-    };
-  }, [autoRotate, availableAngles.length, yawAnim]);
-
   const panResponder = useMemo(
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_evt, gesture) =>
-          Math.abs(gesture.dx) > 6 || Math.abs(gesture.dy) > 6,
+        onMoveShouldSetPanResponder: (_evt, gesture) => {
+          if (availableRef.current.length <= 1) return false;
+          // Claim only clear horizontal drags so vertical ScrollView scrolling never conflicts
+          return Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.4 && Math.abs(gesture.dx) > 10;
+        },
+        onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: () => {
-          setAutoRotate(false);
           dragAccumRef.current = 0;
-          yawAnim.stopAnimation((val) => {
-            startYawRef.current = val;
-          });
-          pitchAnim.stopAnimation((val) => {
-            startPitchRef.current = val;
-          });
+          gestureCbRef.current?.(true);
         },
         onPanResponderMove: (_evt, gesture) => {
           const list = availableRef.current;
-          if (list.length > 1) {
-            const delta = gesture.dx - dragAccumRef.current;
-            const stepPx = 38;
-            if (Math.abs(delta) >= stepPx) {
-              const steps = Math.trunc(delta / stepPx);
-              dragAccumRef.current += steps * stepPx;
-              const idx = list.findIndex((a) => a.deg === currentDegRef.current);
-              setCurrentDeg(list[(idx + steps + list.length * 10) % list.length].deg);
-            }
-            return;
+          if (list.length <= 1) return;
+          const delta = gesture.dx - dragAccumRef.current;
+          const stepPx = 48;
+          if (Math.abs(delta) >= stepPx) {
+            const steps = Math.trunc(delta / stepPx);
+            dragAccumRef.current += steps * stepPx;
+            const idx = list.findIndex((a) => a.deg === currentDegRef.current);
+            const nextIdx = (idx + steps + list.length * 10) % list.length;
+            setCurrentDeg(list[nextIdx].deg);
           }
-
-          const nextYaw = Math.max(-MAX_YAW, Math.min(MAX_YAW, startYawRef.current + gesture.dx * 0.25));
-          const nextPitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, startPitchRef.current - gesture.dy * 0.12));
-          yawAnim.setValue(nextYaw);
-          pitchAnim.setValue(nextPitch);
-          setYawDisplay(Math.round(nextYaw));
         },
         onPanResponderRelease: () => {
-          // Stay where user dragged so they can inspect the angle
+          gestureCbRef.current?.(false);
+        },
+        onPanResponderTerminate: () => {
+          gestureCbRef.current?.(false);
         },
       }),
-    [pitchAnim, yawAnim]
+    []
   );
 
-  const resetView = () => {
-    setAutoRotate(false);
-    setCurrentDeg(0);
-    setYawDisplay(0);
-    Animated.parallel([
-      Animated.spring(yawAnim, { toValue: 0, useNativeDriver: true, friction: 7 }),
-      Animated.spring(pitchAnim, { toValue: 0, useNativeDriver: true, friction: 7 }),
-    ]).start();
-  };
-
-  const rotateY = yawAnim.interpolate({
-    inputRange: [-MAX_YAW, MAX_YAW],
-    outputRange: [`-${MAX_YAW}deg`, `${MAX_YAW}deg`],
-  });
-  const rotateX = pitchAnim.interpolate({
-    inputRange: [-MAX_PITCH, MAX_PITCH],
-    outputRange: [`-${MAX_PITCH}deg`, `${MAX_PITCH}deg`],
-  });
-  const translateX = yawAnim.interpolate({
-    inputRange: [-MAX_YAW, MAX_YAW],
-    outputRange: [-10, 10],
-  });
-
+  const activeMeta =
+    TURNAROUND_ANGLES.find((a) => a.deg === currentDeg) ?? TURNAROUND_ANGLES[0];
   const activeUri =
     angleImages[currentDeg] ??
     (availableAngles.length > 0 ? angleImages[availableAngles[0].deg] : undefined);
+  const activeSource: AngleImageSource = angleSources?.[currentDeg] ?? 'captured';
 
-  const angleLabel =
-    availableAngles.length > 1
-      ? `${currentDeg}° • Drag to rotate`
-      : yawDisplay === 0
-        ? 'Single-photo preview • Drag or tap ▶ Rotate'
-        : `${yawDisplay > 0 ? '+' : ''}${yawDisplay}° • Tap to reset`;
+  const statusText =
+    availableAngles.length <= 1
+      ? `${activeMeta.name} view • Capture side photos for multi-angle view`
+      : `${activeMeta.name} (${availableAngles.length}/${TURNAROUND_ANGLES.length} views) • Drag left/right`;
+
+  const sourceLabel =
+    activeSource === 'ai_generated' ? 'AI-generated approximate view' : 'Captured photo';
 
   return (
-    <View style={[styles.viewerBox, { height }]}>
-      <View style={styles.stage} {...panResponder.panHandlers}>
-        {activeUri && (
-          <Animated.View
-            style={[
-              styles.card3d,
-              availableAngles.length <= 1
-                ? {
-                    transform: [
-                      { perspective: 900 },
-                      { rotateY },
-                      { rotateX },
-                      { translateX },
-                    ],
-                  }
-                : undefined,
-            ]}
-          >
+    <View style={styles.container}>
+      <View style={[styles.viewerBox, { height }]}>
+        <View style={styles.stage} {...panResponder.panHandlers}>
+          {activeUri ? (
             <Image
               source={{ uri: activeUri }}
               style={styles.image}
               contentFit="cover"
               transition={140}
             />
-          </Animated.View>
+          ) : (
+            <View style={styles.emptyStage}>
+              <Text style={styles.emptyText}>No portrait captured yet</Text>
+            </View>
+          )}
+        </View>
+
+        {label && (
+          <View style={styles.topLeftBadge}>
+            <Text style={styles.badgeText}>{label}</Text>
+          </View>
+        )}
+
+        <View style={styles.topRightRow}>
+          <View style={styles.sourcePill}>
+            <Text style={styles.badgeText}>{sourceLabel}</Text>
+          </View>
+          {onExpandPress && (
+            <Pressable style={styles.iconPill} onPress={onExpandPress}>
+              <Text style={styles.badgeText}>⤢</Text>
+            </Pressable>
+          )}
+        </View>
+
+        <View style={styles.bottomOverlay}>
+          <View style={styles.angleBadge}>
+            <Text style={styles.angleBadgeText}>{statusText}</Text>
+          </View>
+        </View>
+
+        {isGenerating && (
+          <View style={styles.loadingOverlay}>
+            <ActivityIndicator size="large" color={colors.primaryLight} />
+            <Text style={styles.loadingText}>{generatingLabel}</Text>
+          </View>
         )}
       </View>
 
-      {label && (
-        <View style={styles.topLeftBadge}>
-          <Text style={styles.badgeText}>{label}</Text>
-        </View>
-      )}
-
-      <View style={styles.topRightRow}>
-        <Pressable
-          style={[styles.iconPill, autoRotate && styles.iconPillActive]}
-          onPress={() => setAutoRotate((v) => !v)}
-        >
-          <Text style={styles.badgeText}>{autoRotate ? '⏸ Stop' : '▶ Rotate'}</Text>
-        </Pressable>
-        {onExpandPress && (
-          <Pressable style={styles.iconPill} onPress={onExpandPress}>
-            <Text style={styles.badgeText}>⤢</Text>
-          </Pressable>
-        )}
-      </View>
-
-      <View style={styles.bottomOverlay}>
-        <Pressable style={styles.angleBadge} onPress={resetView}>
-          <Text style={styles.angleBadgeText}>{angleLabel}</Text>
-        </Pressable>
-      </View>
-
-      {isGenerating && (
-        <View style={styles.loadingOverlay}>
-          <ActivityIndicator size="large" color={colors.primaryLight} />
-          <Text style={styles.loadingText}>{generatingLabel}</Text>
-        </View>
-      )}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.angleStrip}
+      >
+        {TURNAROUND_ANGLES.map((angle) => {
+          const hasImage = !!angleImages[angle.deg];
+          const isActive = currentDeg === angle.deg && hasImage;
+          return (
+            <Pressable
+              key={angle.deg}
+              onPress={() => {
+                if (hasImage) {
+                  setCurrentDeg(angle.deg);
+                } else {
+                  onCaptureAngle?.(angle.deg);
+                }
+              }}
+              style={[
+                styles.angleChip,
+                hasImage && styles.angleChipAvailable,
+                isActive && styles.angleChipActive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.angleChipText,
+                  isActive && styles.angleChipTextActive,
+                ]}
+              >
+                {hasImage ? angle.shortLabel : `+ ${angle.shortLabel}`}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  container: {
+    width: '100%',
+    gap: 8,
+  },
   viewerBox: {
     width: '100%',
     borderRadius: radius.lg,
@@ -256,7 +228,15 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   stage: { width: '100%', height: '100%' },
-  card3d: { width: '100%', height: '100%' },
+  emptyStage: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  emptyText: {
+    color: colors.textMuted,
+    fontSize: 13,
+  },
   image: { width: '100%', height: '100%' },
   topLeftBadge: {
     position: 'absolute',
@@ -275,6 +255,15 @@ const styles = StyleSheet.create({
     right: 10,
     flexDirection: 'row',
     gap: 6,
+    alignItems: 'center',
+  },
+  sourcePill: {
+    backgroundColor: 'rgba(13, 10, 22, 0.80)',
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   iconPill: {
     backgroundColor: 'rgba(13, 10, 22, 0.80)',
@@ -283,10 +272,6 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderWidth: 1,
     borderColor: colors.border,
-  },
-  iconPillActive: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primary,
   },
   badgeText: { color: '#fff', fontSize: 11, fontWeight: '700' },
   bottomOverlay: {
@@ -297,7 +282,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   angleBadge: {
-    backgroundColor: 'rgba(13, 10, 22, 0.80)',
+    backgroundColor: 'rgba(13, 10, 22, 0.82)',
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 5,
@@ -313,4 +298,34 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   loadingText: { color: '#fff', fontSize: 13, fontWeight: '700' },
+  angleStrip: {
+    gap: 8,
+    paddingVertical: 2,
+  },
+  angleChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderStyle: 'dashed',
+  },
+  angleChipAvailable: {
+    borderStyle: 'solid',
+    borderColor: colors.borderAccent,
+  },
+  angleChipActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+    borderStyle: 'solid',
+  },
+  angleChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  angleChipTextActive: {
+    color: '#fff',
+  },
 });

@@ -64,7 +64,7 @@ export function usePortraitPicker() {
       await apiClient.post('/users/me/consents', {
         consentType: 'face_processing',
         granted: true,
-        version: '1.0',
+        version: '1.1',
       });
 
       const normalizedMime: 'image/jpeg' | 'image/png' | 'image/webp' =

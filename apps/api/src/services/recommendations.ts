@@ -36,6 +36,19 @@ export function rankHairstyles(
         reasons.push('Versatile silhouette across face proportions');
       }
 
+      if (input.stylePreference && input.stylePreference !== 'all') {
+        const cats = hairstyle.styleCategories ?? ['unisex'];
+        if (cats.includes(input.stylePreference)) {
+          score += 14;
+          reasons.push(`Matches your ${input.stylePreference} style preference`);
+        } else if (cats.includes('unisex')) {
+          score += 6;
+          reasons.push('Unisex style option');
+        } else {
+          score -= 18;
+        }
+      }
+
       if (input.preferredLength) {
         if (hairstyle.length === input.preferredLength) {
           score += 15;

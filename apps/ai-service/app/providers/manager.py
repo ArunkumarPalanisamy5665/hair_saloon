@@ -17,12 +17,16 @@ from app.providers.base import (
     ProviderResult,
 )
 from app.providers.diffusion_provider import DiffusionInpaintProvider
+from app.providers.fal_provider import FalHairstyleProvider
 from app.providers.landmark_provider import LandmarkCompositeProvider
 from app.providers.lightx_provider import LightXHairstyleProvider
 from app.providers.youcam_provider import YouCamHairstyleProvider
 from app.segmentation.hair_segmenter import HairSegmenter
 
 logger = logging.getLogger(__name__)
+
+# Disabled until verified against current official API docs.
+DISABLED_PROVIDERS = {"lightx", "youcam"}
 
 
 class ProviderManager:
@@ -34,6 +38,7 @@ class ProviderManager:
         self._segmenter = segmenter
         self._analyzer = analyzer
         self._providers: Dict[str, HairstyleProvider] = {
+            "fal": FalHairstyleProvider(),
             "youcam": YouCamHairstyleProvider(),
             "lightx": LightXHairstyleProvider(),
             "sd15_inpainting": DiffusionInpaintProvider(segmenter=segmenter),
@@ -41,25 +46,71 @@ class ProviderManager:
         }
 
     def list_health(self) -> List[ProviderHealth]:
-        return [p.health() for p in self._providers.values()]
+        items: List[ProviderHealth] = []
+        for pid, p in self._providers.items():
+            h = p.health()
+            if pid in DISABLED_PROVIDERS:
+                items.append(
+                    ProviderHealth(
+                        provider_id=h.provider_id,
+                        name=h.name,
+                        available=False,
+                        configured=h.configured,
+                        commercial_approved=h.commercial_approved,
+                        is_generative=h.is_generative,
+                        estimated_cost_usd=h.estimated_cost_usd,
+                        reason="Disabled until verified against current official API docs",
+                    )
+                )
+            elif pid == "landmark_composite" and not settings.ai_allow_local_compositor:
+                items.append(
+                    ProviderHealth(
+                        provider_id=h.provider_id,
+                        name=h.name,
+                        available=False,
+                        configured=True,
+                        commercial_approved=h.commercial_approved,
+                        is_generative=False,
+                        estimated_cost_usd=h.estimated_cost_usd,
+                        reason="Development only (set AI_ALLOW_LOCAL_COMPOSITOR=true to enable)",
+                    )
+                )
+            else:
+                items.append(h)
+        return items
+
+    def _is_enabled(self, pid: str) -> bool:
+        if pid in DISABLED_PROVIDERS:
+            return False
+        if pid == "fal" and not settings.ai_enable_fal:
+            return False
+        if pid == "landmark_composite" and not settings.ai_allow_local_compositor:
+            return False
+        return True
 
     def _resolve_order(self) -> List[HairstyleProvider]:
-        configured = (settings.ai_hairstyle_provider or "auto").strip().lower()
+        configured = (settings.ai_hairstyle_provider or "fal").strip().lower()
         ordered: List[HairstyleProvider] = []
 
         if configured == "auto":
-            # Prefer highest-realism generative commercial APIs, then self-hosted diffusion, then local preview
-            priority = ["youcam", "lightx", "sd15_inpainting", "landmark_composite"]
+            priority = ["fal", "sd15_inpainting"]
+            if settings.ai_allow_local_compositor:
+                priority.append("landmark_composite")
             for pid in priority:
                 p = self._providers.get(pid)
-                if p and p.health().available:
+                if p and self._is_enabled(pid) and p.health().available:
                     ordered.append(p)
         else:
             primary = self._providers.get(configured)
-            if primary:
+            if primary and self._is_enabled(configured):
                 ordered.append(primary)
             fallback_id = (settings.ai_fallback_provider or "").strip().lower()
-            if fallback_id and fallback_id != configured and fallback_id in self._providers:
+            if (
+                fallback_id
+                and fallback_id != configured
+                and fallback_id in self._providers
+                and self._is_enabled(fallback_id)
+            ):
                 ordered.append(self._providers[fallback_id])
 
         return ordered
@@ -78,6 +129,17 @@ class ProviderManager:
 
         candidates = self._resolve_order()
         if not candidates:
+            configured = (settings.ai_hairstyle_provider or "fal").strip().lower()
+            if configured in DISABLED_PROVIDERS:
+                raise RuntimeError(
+                    f"Provider '{configured}' is disabled until verified against current official API docs"
+                )
+            if configured == "fal" and not settings.ai_enable_fal:
+                raise RuntimeError("fal.ai provider is disabled (AI_ENABLE_FAL=false)")
+            if configured == "landmark_composite" and not settings.ai_allow_local_compositor:
+                raise RuntimeError(
+                    "Local compositor is disabled (set AI_ALLOW_LOCAL_COMPOSITOR=true for development only)"
+                )
             raise RuntimeError("No hairstyle generation providers are configured or available")
 
         errors: List[str] = []

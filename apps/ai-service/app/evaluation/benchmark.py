@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 
 from app.face_analysis.analyzer import FaceAnalyzer
-from app.hairstyle_transfer.transformer import HairstyleTransformer
+from app.providers import ProviderManager, ProviderRequest
 from app.segmentation.hair_segmenter import HairSegmenter
 
 SAMPLE_URLS = [
@@ -45,7 +45,7 @@ def run_benchmark(output_path: Path) -> Dict[str, Any]:
 
     analyzer = FaceAnalyzer()
     segmenter = HairSegmenter()
-    transformer = HairstyleTransformer(segmenter=segmenter)
+    provider_manager = ProviderManager(segmenter=segmenter, analyzer=analyzer)
 
     samples: List[tuple[str, np.ndarray]] = []
     for name, url in SAMPLE_URLS:
@@ -70,43 +70,51 @@ def run_benchmark(output_path: Path) -> Dict[str, Any]:
         analysis_ms = (time.perf_counter() - t0) * 1000.0
         analysis_latencies.append(analysis_ms)
 
-        hair_mask = segmenter.get_hair_probability_mask(img)
+        aligned_img = fa.aligned_bgr if fa.aligned_bgr is not None else img
+        hair_mask = segmenter.get_hair_probability_mask(aligned_img)
         hair_coverage = float(np.mean(hair_mask > 0.35))
 
         t1 = time.perf_counter()
-        out_style = transformer.transform(
-            img,
-            fa.landmarks_px,
-            try_on_type="hairstyle",
-            hairstyle_slug="textured-quiff",
+        out_style = provider_manager.generate(
+            ProviderRequest(
+                bgr_image=aligned_img,
+                landmarks_px=fa.landmarks_px,
+                try_on_type="hairstyle",
+                hairstyle_slug="textured-quiff",
+                reference_bgr=aligned_img,
+            )
         )
         style_ms = (time.perf_counter() - t1) * 1000.0
         tryon_latencies.append(style_ms)
 
         t2 = time.perf_counter()
-        out_colour = transformer.transform(
-            img,
-            fa.landmarks_px,
-            try_on_type="hair_colour",
-            hair_colour_hex="#8B4513",
-            colour_intensity=0.7,
+        out_colour = provider_manager.generate(
+            ProviderRequest(
+                bgr_image=aligned_img,
+                landmarks_px=fa.landmarks_px,
+                try_on_type="hair_colour",
+                hair_colour_hex="#8B4513",
+                colour_intensity=0.7,
+            )
         )
         colour_ms = (time.perf_counter() - t2) * 1000.0
         tryon_latencies.append(colour_ms)
 
         t3 = time.perf_counter()
-        out_beard = transformer.transform(
-            img,
-            fa.landmarks_px,
-            try_on_type="beard",
-            beard_style_slug="short-boxed-beard",
+        out_beard = provider_manager.generate(
+            ProviderRequest(
+                bgr_image=aligned_img,
+                landmarks_px=fa.landmarks_px,
+                try_on_type="beard",
+                beard_style_slug="short-boxed-beard",
+            )
         )
         beard_ms = (time.perf_counter() - t3) * 1000.0
         tryon_latencies.append(beard_ms)
 
-        id_style = inner_face_preservation(img, out_style.result_bgr, fa.landmarks_px)
-        id_colour = inner_face_preservation(img, out_colour.result_bgr, fa.landmarks_px)
-        id_beard = inner_face_preservation(img, out_beard.result_bgr, fa.landmarks_px)
+        id_style = inner_face_preservation(aligned_img, out_style.result_bgr, fa.landmarks_px)
+        id_colour = inner_face_preservation(aligned_img, out_colour.result_bgr, fa.landmarks_px)
+        id_beard = inner_face_preservation(aligned_img, out_beard.result_bgr, fa.landmarks_px)
 
         results.append({
             "sample": name,

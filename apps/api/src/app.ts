@@ -102,7 +102,16 @@ export async function buildApp(options: BuildAppOptions) {
   });
 
   registerAuthRoutes(app, db, authService, storage);
-  registerMediaAndAiRoutes(app, db, authService, storage, aiClient, tryOnQueue, env.IMAGE_RETENTION_DAYS);
+  registerMediaAndAiRoutes(
+    app,
+    db,
+    authService,
+    storage,
+    aiClient,
+    tryOnQueue,
+    env.IMAGE_RETENTION_DAYS,
+    env.TRYON_ENABLED
+  );
   registerCatalogueRoutes(app, db, authService);
   registerLifestyleRoutes(app, db, authService);
   registerPlatformRoutes(app, db, authService);

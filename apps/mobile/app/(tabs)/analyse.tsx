@@ -25,6 +25,8 @@ import { useAuthStore } from '../../src/state/auth-store';
 import { colors, radius, spacing } from '../../src/theme/tokens';
 
 type LengthFilter = 'all' | 'short' | 'medium' | 'long';
+type StylePref = 'all' | 'masculine' | 'feminine' | 'unisex';
+type TexturePref = 'any' | 'straight' | 'wavy' | 'curly' | 'coily';
 
 export default function AnalyseScreen() {
   const router = useRouter();
@@ -46,11 +48,14 @@ export default function AnalyseScreen() {
   );
   const [result, setResult] = useState<FaceAnalysisResponse | null>(null);
   const [lengthFilter, setLengthFilter] = useState<LengthFilter>('all');
+  const [stylePref, setStylePref] = useState<StylePref>('all');
+  const [hairType, setHairType] = useState<TexturePref>('any');
   const [selectedStyleId, setSelectedStyleId] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [appliedCache, setAppliedCache] = useState<Record<string, TryOnJobResponse>>({});
   const [showOriginal, setShowOriginal] = useState(false);
   const [fullModalOpen, setFullModalOpen] = useState(false);
+  const [viewerDragging, setViewerDragging] = useState(false);
   const [tryOnError, setTryOnError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
@@ -66,10 +71,13 @@ export default function AnalyseScreen() {
   });
 
   const recsQuery = useQuery({
-    queryKey: ['analyse-recs', effectiveShape],
+    queryKey: ['analyse-recs', effectiveShape, stylePref, hairType, lengthFilter],
     queryFn: () =>
       apiClient.post<{ items: RecommendationItem[] }>('/recommendations', {
         faceShape: (effectiveShape as 'oval') ?? undefined,
+        stylePreference: stylePref,
+        hairTexture: hairType,
+        preferredLength: lengthFilter === 'all' ? undefined : lengthFilter,
         limit: 12,
       }),
     enabled: !!user && !!effectiveShape && !!activeSourceAssetId,
@@ -187,22 +195,10 @@ export default function AnalyseScreen() {
   };
 
   const handleTapStyle = (styleId: string) => {
-    if (!activeSourceAssetId) {
-      setTryOnError('Please scan or choose a portrait first.');
-      return;
-    }
     setTryOnError(null);
     setSaveMessage(null);
     setSelectedStyleId(styleId);
     setSelectedTryOnHairstyleId(styleId);
-
-    // Instant free switch if already generated for this photo
-    if (appliedCache[styleId]?.resultImageUrl) {
-      setActiveJobId(null);
-      setShowOriginal(false);
-      return;
-    }
-    applyStyleMutation.mutate(styleId);
   };
 
   const openTryOnStudio = () => {
@@ -245,11 +241,15 @@ export default function AnalyseScreen() {
     : angleImages;
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      scrollEnabled={!viewerDragging}
+    >
       <PillBadge label="MediaPipe 478-Landmark AI" tone="primary" />
       <Text style={styles.title}>Face Scan & Proportion Analysis</Text>
       <Text style={styles.subtitle}>
-        Capture or select a well-lit, front-facing solo portrait. Tap any suitable hairstyle below to preview it directly on your head.
+        Capture or select a well-lit, front-facing solo portrait to scan your face shape and browse matching hairstyle references. Virtual try-on is coming soon.
       </Text>
 
       <View style={styles.btnRow}>
@@ -273,12 +273,18 @@ export default function AnalyseScreen() {
         <View style={{ gap: 10 }}>
           <Interactive360Viewer
             angleImages={viewerAngleImages}
+            angleSources={
+              !showOriginal && currentAppliedJob?.resultImageUrl
+                ? { 0: 'ai_generated' }
+                : { 0: 'captured' }
+            }
             height={330}
             label={previewBadgeLabel}
             isGenerating={isGeneratingStyle}
             generatingLabel={`Applying ${selectedStyleName ?? 'hairstyle'}...`}
             onExpandPress={() => setFullModalOpen(true)}
             onCaptureAngle={handleCaptureAngle}
+            onGestureActiveChange={setViewerDragging}
           />
 
           <View style={styles.actionRow}>
@@ -302,7 +308,7 @@ export default function AnalyseScreen() {
 
           {currentAppliedJob?.resultImageUrl && !showOriginal && (
             <Text style={styles.captionMuted}>
-              Drag photo left/right for interactive angle preview (approximate 2D tilt) • Re-tapping tried styles is free
+              Capture additional angles using the pills above to compare multiple views • AI try-on is currently coming soon
             </Text>
           )}
         </View>
@@ -348,9 +354,54 @@ export default function AnalyseScreen() {
             ))}
           </View>
 
+          <Text style={styles.qualityText}>Style preference (your choice — never guessed from photo):</Text>
+          <View style={styles.filterRow}>
+            {(['all', 'masculine', 'feminine', 'unisex'] as StylePref[]).map((pref) => (
+              <Pressable
+                key={pref}
+                onPress={() => setStylePref(pref)}
+                style={[styles.filterChip, stylePref === pref && styles.filterChipActive]}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    stylePref === pref && styles.filterChipTextActive,
+                  ]}
+                >
+                  {pref.toUpperCase()}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+
+          <Text style={styles.qualityText}>Hair type / texture:</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+            {(['any', 'straight', 'wavy', 'curly', 'coily'] as TexturePref[]).map((tex) => (
+              <Pressable
+                key={tex}
+                onPress={() => setHairType(tex)}
+                style={[styles.filterChip, hairType === tex && styles.filterChipActive]}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    hairType === tex && styles.filterChipTextActive,
+                  ]}
+                >
+                  {tex.toUpperCase()}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+
           {recsQuery.isLoading && (
             <StateBanner type="info" message="Finding best matching hairstyles for your face shape..." />
           )}
+
+          <StateBanner
+            type="info"
+            message="Virtual try-on is coming soon. Reference photos are shown below — no credits are deducted."
+          />
 
           <ScrollView
             horizontal
@@ -359,12 +410,8 @@ export default function AnalyseScreen() {
           >
             {filteredRecs.map(({ hairstyle, score, reasons }) => {
               const isSelected = selectedStyleId === hairstyle.id;
-              const isCached = !!appliedCache[hairstyle.id]?.resultImageUrl;
-              const viewerAngleImages: Partial<Record<TurnaroundAngleDeg, string>> = displayedImageUri
-    ? { ...angleImages, 0: displayedImageUri }
-    : angleImages;
 
-  return (
+              return (
                 <Pressable
                   key={hairstyle.id}
                   onPress={() => handleTapStyle(hairstyle.id)}
@@ -377,7 +424,7 @@ export default function AnalyseScreen() {
                   />
                   <View style={styles.styleBadgeRow}>
                     <PillBadge label={`${score}%`} tone="success" />
-                    {isCached && <PillBadge label="Tried ✓" tone="primary" />}
+                    <PillBadge label="Try-On Soon" tone="neutral" />
                   </View>
                   <Text style={styles.styleName} numberOfLines={1}>
                     {hairstyle.name}
@@ -385,11 +432,11 @@ export default function AnalyseScreen() {
                   <Text style={styles.styleMeta} numberOfLines={1}>
                     {hairstyle.length} • {hairstyle.maintenance} upkeep
                   </Text>
-                  {reasons[0] && (
-                    <Text style={styles.styleReason} numberOfLines={2}>
-                      {reasons[0]}
+                  {reasons.slice(0, 2).map((reason, idx) => (
+                    <Text key={idx} style={styles.styleReason} numberOfLines={2}>
+                      • {reason}
                     </Text>
-                  )}
+                  ))}
                 </Pressable>
               );
             })}

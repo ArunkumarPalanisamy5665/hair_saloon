@@ -3,17 +3,74 @@
 ## Product Requirements, Architecture, AI Strategy & Development Roadmap
 
 **Document type:** Product and engineering handoff\
-**Status:** Initial project blueprint --- decisions and assumptions are
-explicitly identified\
+**Status:** Active development (branch: `development`) — blueprint below; live verified status tracked immediately below\
+**Last verified:** 2026-12-27\
 **Target platforms:** Android and iOS\
 **Initial launch strategy:** Global launch\
 **Primary audience:** Men and women\
 **Product direction:** AI hairstyle, grooming and virtual try-on
 platform\
-**Mobile stack:** React Native + TypeScript\
-**Backend stack:** Node.js + Fastify + TypeScript\
-**AI stack:** Python + PyTorch, with on-device face analysis where
-practical
+**Mobile stack:** React Native (Expo 52) + TypeScript\
+**Backend stack:** Node.js + Fastify + TypeScript + PostgreSQL + Redis/BullMQ\
+**AI stack:** Python FastAPI + MediaPipe + pluggable provider architecture (`fal.ai` ready behind config flag)
+
+------------------------------------------------------------------------
+
+## Live Implementation Status (Verified 2026-12-27)
+
+Only items actually verified in code and automated tests are marked **Completed**.
+
+### Verified Automated Checks
+- **AI service (`apps/ai-service/.venv/bin/python -m pytest -v`):** `19 passed, 1 warning`
+- **API integration tests (`npm test -w @styleai/api` with local PostgreSQL & Redis):** `5 passed, 5 total`
+- **Workspace TypeScript typechecks (`npm run typecheck --workspaces --if-present`):** exit `0` across `@styleai/api-client`, `@styleai/config`, `@styleai/shared-types`, `@styleai/api`, `@styleai/admin`, `@styleai/mobile`
+- **Config build (`npm run build -w @styleai/config`):** exit `0`
+
+### Completed
+- [x] **Monorepo foundation:** Expo React Native mobile app (`apps/mobile`), Fastify API (`apps/api`), Python FastAPI AI service (`apps/ai-service`), React admin app (`apps/admin`), shared packages (`packages/config`, `packages/shared-types`, `packages/api-client`).
+- [x] **Auth, ownership isolation & admin RBAC:** Register, login, non-admin blocked from `/admin` (`403`), admin login & overview, account deletion (`DELETE /api/v1/users/me`), medical redirect guardrail in stylist chat.
+- [x] **Face analysis pipeline (MediaPipe 478 landmarks):**
+  - EXIF orientation transpose & low-light CLAHE detection recovery (`preprocessing/image_loader.py`).
+  - Auto upright rotation recovery (90°/180°/270°), blur/resolution/pose/face-count rejection.
+  - `FaceAnalysisOutput` now exposes `aligned_bgr` and `rotation_degrees`; `/try-on` uses `aligned_bgr` so landmarks always match the exact image sent to providers.
+- [x] **Phase 1 pipeline bug fixes:**
+  - `idempotencyKey` retry fix in `apps/api/src/routes/media-and-ai.ts`: queued/validating/processing/succeeded jobs stay deduplicated (no double credit charge), while a `failed` job allows creating a new retry job with the same key without breaking job history.
+  - Old compositor cache exclusion: cached `succeeded` results from the deleted `transformer.py` compositor or `landmark_composite` versions other than `2.1.0` are not reused.
+  - `landmark_provider.py` (`2.1.0`): added minimal safe Telea old-hair removal, removed the `0.22` opacity cap outside the old hair envelope, uses `ref_analysis.aligned_bgr` when reference images rotate, and raises explicit `RuntimeError` for missing/invalid reference images (no silent unchanged photo fallback).
+  - `diffusion_provider.py`: replaced distorting `512x512` resize with aspect-ratio-preserving letterbox pad/unpad helpers (`resize_and_pad_square` / `crop_and_resize_from_square`).
+  - Removed duplicated/unused code: deleted `apps/ai-service/app/hairstyle_transfer/` (`transformer.py`, `__init__.py`), migrated `evaluation/benchmark.py` to `ProviderManager`, updated `model_registry.py`, and removed the shadowed `viewerAngleImages` block in `apps/mobile/app/(tabs)/analyse.tsx`.
+- [x] **Phase 2 code readiness (zero-cost mode active):**
+  - Verified live OpenAPI specs for fal.ai (`fal-ai/image-editing/hair-change` selected over `fal-ai/image-apps-v2/hair-change` because free-text `prompt` covers all 12 seeded catalogue styles and supports `sync_mode: true`).
+  - Added `apps/ai-service/app/providers/fal_provider.py` with privacy controls: inline base64 data URI input, `sync_mode: true`, `X-Fal-Store-IO: 0`, and `X-Fal-Object-Lifecycle-Preference` (1-hour TTL, `initial_acl.default: "hide"`).
+  - Gated `fal` behind `AI_ENABLE_FAL=false` (default disabled, zero API cost).
+  - Disabled `lightx` and `youcam` in `ProviderManager` without editing them (until verified against full official dashboard schemas).
+  - Gated `landmark_composite` behind `AI_ALLOW_LOCAL_COMPOSITOR=false` (development only, never a silent fallback).
+  - Added `TRYON_ENABLED` (`false` by default) in `@styleai/config` and `POST /api/v1/try-ons` so try-on returns `503 TRYON_DISABLED` with zero credit deduction while disabled.
+  - Updated mobile `analyse.tsx` and `try-on.tsx`: face scan and ranked hairstyle suggestions with reference pictures stay working; try-on is marked **Coming soon** with no credit deduction.
+  - Updated consent disclosure in `register.tsx`, `try-on.tsx`, and bumped `face_processing` consent version to `1.1` in `usePortraitPicker.ts` to disclose third-party AI processing (`fal.ai`).
+  - Added `apps/ai-service/scripts/eval_hairstyles.py` (reads `eval_photos/`, defaults `--limit 3`, writes side-by-side before/after JPEGs + `index.html` to `eval_output/`; both gitignored).
+  - Verified mocked `fal.ai` tests, disabled-flag tests, retry/duplicate/cache/refund tests, and `TRYON_ENABLED=false` zero-credit-deduction test.
+
+### Pending / Not Yet Verified
+- [ ] **Phase 2 live validation (deferred — zero-cost mode):**
+  - Add `FAL_KEY` to `.env` and enable `AI_ENABLE_FAL=true` / `TRYON_ENABLED=true` when ready.
+  - Run 1 live `fal.ai` call and the 3-photo evaluation batch (`~$0.12` at `$0.04/image`), review identity/glasses/skin preservation, then run full 20–30 consented photo batch for visual approval.
+  - Re-verify `lightx_provider.py` (currently sends `imageBase64` instead of `imageUrl`) and `youcam_provider.py` (currently targets `v1.0` base64 instead of S2S `v2.0` `src_file_id`) against developer-dashboard OpenAPI specs if either provider is needed later.
+  - Real GPU/MPS test of `sd15_inpainting` (`diffusion_provider.py`).
+- [ ] **Phase 3 — Catalogue & Recommendations:**
+  - Replace the 12 Unsplash portraits in `apps/api/src/db/seed.ts` with properly licensed hairstyle reference images (note: seed currently has 12 styles, not 15).
+  - Add gender/style preference and hair type inputs (never infer gender from the photo).
+  - Enhance ranking by face shape, hair texture, length, and preference with per-item reasons.
+- [ ] **Phase 4 — Multi-Angle View:**
+  - Replace single-photo flat 2D tilt viewer (`Interactive360Viewer.tsx`); wire `handleCaptureAngle` or real provider-generated views (front, left, right; back only if supported) and label generated views as approximate.
+  - Fix drag gestures conflicting with parent `ScrollView`.
+  - Remove `360°` wording unless true multi-angle coverage is implemented.
+- [ ] **Phase 5 — Packages & Production Hardening:**
+  - Run `npm audit` and upgrade/fix `drizzle-orm`, `zod`, `query-string`, and `tar` (documenting breaking changes).
+  - Upgrade Expo 52 to latest stable SDK one SDK version at a time.
+  - Configure cloud object storage (S3-compatible) for uploads/results and remove any default dev secrets for production.
+  - Update `docs/IMPLEMENTATION_STATUS.md` to reflect only verified capabilities.
+  - End-to-end physical-device testing (iOS/Android camera, gallery, offline/error handling, accessibility).
 
 ------------------------------------------------------------------------
 

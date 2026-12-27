@@ -102,7 +102,9 @@ def test_try_on_rejects_blank_image():
     assert res.status_code == 422
 
 
-def test_full_portrait_analysis_and_try_on_pipeline():
+def test_full_portrait_analysis_and_try_on_pipeline(monkeypatch):
+    monkeypatch.setattr(settings, "ai_hairstyle_provider", "landmark_composite")
+    monkeypatch.setattr(settings, "ai_allow_local_compositor", True)
     portrait = get_sample_portrait_bgr()
     b64 = encode_bgr_b64(portrait)
 
@@ -132,7 +134,20 @@ def test_full_portrait_analysis_and_try_on_pipeline():
     assert "is_generative" in res_col.json()
     assert len(res_col.json()["result_image_base64"]) > 1000
 
-    # 3. Hairstyle try-on
+    # 3a. Hairstyle try-on without reference image must fail explicitly (no fake unchanged success)
+    res_style_missing_ref = client.post(
+        "/try-on",
+        headers=AUTH_HEADERS,
+        json={
+            "image_base64": b64,
+            "try_on_type": "hairstyle",
+            "hairstyle_slug": "textured-quiff",
+        },
+    )
+    assert res_style_missing_ref.status_code == 503
+    assert res_style_missing_ref.json()["detail"]["code"] == "PROVIDER_FAILED"
+
+    # 3b. Hairstyle try-on with reference image succeeds
     res_style = client.post(
         "/try-on",
         headers=AUTH_HEADERS,
@@ -140,6 +155,7 @@ def test_full_portrait_analysis_and_try_on_pipeline():
             "image_base64": b64,
             "try_on_type": "hairstyle",
             "hairstyle_slug": "textured-quiff",
+            "reference_image_base64": b64,
         },
     )
     assert res_style.status_code == 200

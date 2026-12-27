@@ -9,6 +9,7 @@ import {
   Occasion,
   RecommendationFeedbackSchema,
   RecommendationRequestSchema,
+  StyleCategory,
 } from '@styleai/shared-types';
 import { AppDb } from '../db';
 import { faceAnalyses, hairstyles, recommendationFeedback, trendCollections } from '../db/schema';
@@ -29,7 +30,11 @@ function toHairstyleDto(row: typeof hairstyles.$inferSelect): Hairstyle {
     compatibleFaceShapes: row.compatibleFaceShapes as FaceShape[],
     stylingEffortMinutes: row.stylingEffortMinutes,
     tags: row.tags,
+    styleCategories: (row.styleCategories ?? ['unisex']) as StyleCategory[],
     referenceImageUrl: row.referenceImageUrl,
+    imageLicense: row.imageLicense ?? 'Unsplash License',
+    imageSource: row.imageSource ?? 'unsplash',
+    imageAttribution: row.imageAttribution ?? '',
     stylistNotes: row.stylistNotes,
     isPublished: row.isPublished,
     isSampleCatalogue: row.isSampleCatalogue,
@@ -50,6 +55,8 @@ export function registerCatalogueRoutes(
       maintenance?: string;
       occasion?: string;
       faceShape?: string;
+      stylePreference?: string;
+      texture?: string;
       search?: string;
       limit?: string;
       offset?: string;
@@ -68,6 +75,13 @@ export function registerCatalogueRoutes(
       if (q.maintenance && item.maintenance !== q.maintenance) return false;
       if (q.occasion && !item.occasions.includes(q.occasion)) return false;
       if (q.faceShape && !item.compatibleFaceShapes.includes(q.faceShape)) return false;
+      if (q.stylePreference && q.stylePreference !== 'all') {
+        const cats = item.styleCategories ?? ['unisex'];
+        if (!cats.includes(q.stylePreference) && !cats.includes('unisex')) return false;
+      }
+      if (q.texture && q.texture !== 'any') {
+        if (!item.textures.includes(q.texture) && !item.textures.includes('any')) return false;
+      }
       if (q.search) {
         const s = q.search.toLowerCase();
         const hay = `${item.name} ${item.description} ${item.tags.join(' ')}`.toLowerCase();

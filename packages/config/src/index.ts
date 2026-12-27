@@ -18,6 +18,10 @@ export const ApiEnvSchema = z.object({
   STORAGE_LOCAL_DIR: z.string().default('./storage/private'),
   AI_SERVICE_URL: z.string().url().default('http://127.0.0.1:8001'),
   AI_SERVICE_INTERNAL_KEY: z.string().min(16),
+  TRYON_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
   IMAGE_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
   ADMIN_SEED_EMAIL: z.string().email().default('admin@styleai.app'),
   ADMIN_SEED_PASSWORD: z.string().min(8).default('Admin@StyleAI2026!'),

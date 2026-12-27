@@ -290,12 +290,15 @@ export default function TryOnScreen() {
         </View>
       )}
 
-      <View style={{ marginTop: spacing.md }}>
+      <View style={{ marginTop: spacing.md, gap: 8 }}>
+        <StateBanner
+          type="info"
+          message="Virtual try-on is coming soon. Browse hairstyle references above — no credits are deducted."
+        />
         <PrimaryButton
-          title="Generate AI Preview (1 Credit)"
-          onPress={() => submitTryOn.mutate()}
-          loading={submitTryOn.isPending}
-          disabled={!user || !activeSourceAssetId || (mode === 'hairstyle' && !selectedStyleId)}
+          title="Try-On Coming Soon"
+          onPress={() => {}}
+          disabled
         />
       </View>
 
@@ -388,7 +391,7 @@ export default function TryOnScreen() {
         <View style={{ gap: 12 }}>
           <StateBanner
             type="info"
-            message="Your photo is stored privately and never used for AI model training without explicit opt-in consent."
+            message="To generate realistic hairstyle previews, your photo is sent securely to a third-party AI provider (fal.ai) with short-lived processing and payload storage disabled. Results are saved to your private account and never used for AI model training."
           />
           <PrimaryButton title="Take a Selfie with Camera" onPress={() => handlePickPhoto('camera')} />
           <PrimaryButton

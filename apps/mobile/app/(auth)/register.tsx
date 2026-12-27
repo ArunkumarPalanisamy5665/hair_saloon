@@ -63,7 +63,7 @@ export default function RegisterScreen() {
           <View style={styles.switchRow}>
             <Switch value={privacyAccepted} onValueChange={setPrivacyAccepted} trackColor={{ true: colors.primary }} />
             <Text style={styles.switchText}>
-              I accept the Privacy Policy. Photos remain private and can be deleted anytime.
+              I accept the Privacy Policy. To generate hairstyle previews, your photo is sent securely to a third-party AI provider (fal.ai) with short retention and is not used for model training. You can delete your photos anytime.
             </Text>
           </View>
 

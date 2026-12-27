@@ -145,7 +145,14 @@ class LandmarkCompositeProvider(HairstyleProvider):
         ref_landmarks = None
         if self._analyzer is not None:
             try:
-                ref_landmarks = self._analyzer.analyze(reference_bgr).landmarks_px
+                ref_analysis = self._analyzer.analyze(reference_bgr)
+                ref_landmarks = ref_analysis.landmarks_px
+                if ref_analysis.aligned_bgr is not None and ref_analysis.rotation_degrees != 0:
+                    reference_bgr = ref_analysis.aligned_bgr
+                    ref_hair_mask = self._segmenter.get_hair_probability_mask(reference_bgr)
+                    if np.sum(ref_hair_mask > 0.35) < 200:
+                        return None
+                    ref_clean_mask = np.clip((ref_hair_mask - 0.25) / 0.75, 0.0, 1.0)
             except Exception:
                 ref_landmarks = None
 
@@ -205,21 +212,22 @@ class LandmarkCompositeProvider(HairstyleProvider):
         canvas_mask = cv2.GaussianBlur(canvas_mask, (11, 11), 3.0)
         canvas_mask = np.clip(canvas_mask, 0.0, 1.0)
 
-        # Restrict hair transfer to valid hair zone (avoid pasting dark hair blobs onto far background)
-        user_hair_envelope = cv2.dilate(
-            (hair_mask > 0.25).astype(np.float32),
-            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (35, 35)),
-            iterations=1,
-        )
-        user_hair_envelope = cv2.GaussianBlur(user_hair_envelope, (19, 19), 6.0)
-        effective_mask = canvas_mask * np.maximum(user_hair_envelope, 0.22)
+        # Small, safe old-hair removal outside the new hairstyle silhouette
+        old_only = ((hair_mask > 0.35) & (canvas_mask < 0.25) & (protected_face < 0.2)).astype(np.uint8) * 255
+        if np.any(old_only):
+            old_only = cv2.dilate(old_only, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
+            base_img = cv2.inpaint(bgr_image, old_only, 5, cv2.INPAINT_TELEA)
+        else:
+            base_img = bgr_image.copy()
+
+        effective_mask = canvas_mask
 
         # Safe luminance matching
         relit_hair = self._match_lab_lighting(canvas_hair, effective_mask, bgr_image, hair_mask)
 
         # Soft feathered blend respecting protected face + glasses + eyebrows
         blend_alpha = np.clip(effective_mask * (1.0 - protected_face), 0.0, 1.0)[..., None]
-        composed = bgr_image.astype(np.float32) * (1.0 - blend_alpha) + relit_hair * blend_alpha
+        composed = base_img.astype(np.float32) * (1.0 - blend_alpha) + relit_hair * blend_alpha
         return np.clip(composed, 0.0, 255.0).astype(np.uint8)
 
     @staticmethod
@@ -277,26 +285,16 @@ class LandmarkCompositeProvider(HairstyleProvider):
         working = bgr_image.copy()
 
         if req.try_on_type in ("hairstyle", "combined") and req.hairstyle_slug:
-            if req.reference_bgr is not None:
-                applied = self._apply_reference_hair(working, hair_mask, landmarks_px, req.reference_bgr)
-                if applied is not None:
-                    working = applied
-            else:
-                slug_lower = req.hairstyle_slug.lower()
-                _, _, face_h, _ = self._estimate_head_anchor(landmarks_px)
-                h, w = working.shape[:2]
-                protected_face = self._build_protected_face_mask((h, w), landmarks_px)
-                if any(k in slug_lower for k in ("pompadour", "quiff", "volume", "afro", "curl", "wavy", "bob")):
-                    shift_y = max(4, int(face_h * 0.06))
-                    m_up = np.float32([[1, 0, 0], [0, 1, -shift_y]])
-                    shifted_img = cv2.warpAffine(working, m_up, (w, h), borderMode=cv2.BORDER_REPLICATE)
-                    shifted_mask = cv2.warpAffine(hair_mask, m_up, (w, h))
-                    add_alpha = np.clip((shifted_mask - hair_mask * 0.6) * (1.0 - protected_face), 0.0, 1.0)[..., None]
-                    working = np.clip(
-                        working.astype(np.float32) * (1.0 - add_alpha) + shifted_img.astype(np.float32) * add_alpha,
-                        0,
-                        255,
-                    ).astype(np.uint8)
+            if req.reference_bgr is None:
+                raise RuntimeError(
+                    f"Reference image is required to apply hairstyle '{req.hairstyle_slug}'"
+                )
+            applied = self._apply_reference_hair(working, hair_mask, landmarks_px, req.reference_bgr)
+            if applied is None:
+                raise RuntimeError(
+                    f"Failed to transfer reference hairstyle '{req.hairstyle_slug}'"
+                )
+            working = applied
 
             if req.hair_colour_hex:
                 hair_mask = self._segmenter.get_hair_probability_mask(working)
@@ -311,7 +309,7 @@ class LandmarkCompositeProvider(HairstyleProvider):
             result_bgr=working,
             provider_id=self.provider_id,
             model_name=self.name,
-            model_version="2.0.0",
+            model_version="2.1.0",
             is_generative=False,
             estimated_cost_usd=self.estimated_cost_usd,
         )

@@ -98,7 +98,10 @@ export function createTryOnWorker(
           hairstyleSlug = hs?.slug ?? null;
           hairstyleName = hs?.name ?? null;
           hairstyleDescription = hs?.description ?? null;
-          if (hs?.referenceImageUrl && (job.type === 'hairstyle' || job.type === 'combined')) {
+          if (job.type === 'hairstyle' || job.type === 'combined') {
+            if (!hs) {
+              throw new Error('Selected hairstyle was not found in the catalogue');
+            }
             referenceImageBuffer = await fetchReferenceImageBuffer(hs.referenceImageUrl);
           }
         }

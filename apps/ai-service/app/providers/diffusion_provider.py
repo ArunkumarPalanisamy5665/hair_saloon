@@ -25,6 +25,53 @@ from app.segmentation.hair_segmenter import HairSegmenter
 logger = logging.getLogger(__name__)
 
 
+def resize_and_pad_square(
+    image: np.ndarray,
+    target_size: int = 512,
+    interpolation: int = cv2.INTER_AREA,
+    border_mode: int = cv2.BORDER_REPLICATE,
+    pad_value: int | tuple[int, int, int] = 0,
+) -> tuple[np.ndarray, tuple[int, int, int, int, int, int]]:
+    """
+    Resizes an image preserving aspect ratio to fit within target_size x target_size,
+    then pads to a square. Returns (square_image, (orig_w, orig_h, pad_left, pad_top, new_w, new_h)).
+    """
+    orig_h, orig_w = image.shape[:2]
+    scale = target_size / float(max(orig_h, orig_w))
+    new_w = max(1, min(target_size, int(round(orig_w * scale))))
+    new_h = max(1, min(target_size, int(round(orig_h * scale))))
+    resized = cv2.resize(image, (new_w, new_h), interpolation=interpolation)
+
+    pad_w = target_size - new_w
+    pad_h = target_size - new_h
+    pad_left = pad_w // 2
+    pad_right = pad_w - pad_left
+    pad_top = pad_h // 2
+    pad_bottom = pad_h - pad_top
+
+    padded = cv2.copyMakeBorder(
+        resized,
+        pad_top,
+        pad_bottom,
+        pad_left,
+        pad_right,
+        borderType=border_mode,
+        value=pad_value,
+    )
+    return padded, (orig_w, orig_h, pad_left, pad_top, new_w, new_h)
+
+
+def crop_and_resize_from_square(
+    square_image: np.ndarray,
+    meta: tuple[int, int, int, int, int, int],
+    interpolation: int = cv2.INTER_CUBIC,
+) -> np.ndarray:
+    """Removes letterbox padding added by resize_and_pad_square and resizes back to (orig_w, orig_h)."""
+    orig_w, orig_h, pad_left, pad_top, new_w, new_h = meta
+    cropped = square_image[pad_top : pad_top + new_h, pad_left : pad_left + new_w]
+    return cv2.resize(cropped, (orig_w, orig_h), interpolation=interpolation)
+
+
 class DiffusionInpaintProvider(HairstyleProvider):
     provider_id = "sd15_inpainting"
     name = "Stable Diffusion v1.5 Inpainting (Self-Hosted)"
@@ -148,9 +195,20 @@ class DiffusionInpaintProvider(HairstyleProvider):
         )
         edit_mask = np.clip(edit_mask * (1.0 - (inner_face > 0.45).astype(np.float32)), 0.0, 1.0)
 
-        target_size = (512, 512)
-        rgb_512 = cv2.resize(cv2.cvtColor(bgr_image, cv2.COLOR_BGR2RGB), target_size, interpolation=cv2.INTER_AREA)
-        mask_512 = cv2.resize((edit_mask * 255).astype(np.uint8), target_size, interpolation=cv2.INTER_NEAREST)
+        target_size = 512
+        rgb_512, pad_meta = resize_and_pad_square(
+            cv2.cvtColor(bgr_image, cv2.COLOR_BGR2RGB),
+            target_size=target_size,
+            interpolation=cv2.INTER_AREA,
+            border_mode=cv2.BORDER_REPLICATE,
+        )
+        mask_512, _ = resize_and_pad_square(
+            (edit_mask * 255).astype(np.uint8),
+            target_size=target_size,
+            interpolation=cv2.INTER_NEAREST,
+            border_mode=cv2.BORDER_CONSTANT,
+            pad_value=0,
+        )
 
         style_label = req.hairstyle_name or (req.hairstyle_slug or "natural hairstyle").replace("-", " ")
         desc_part = f", {req.hairstyle_description}" if req.hairstyle_description else ""
@@ -173,7 +231,7 @@ class DiffusionInpaintProvider(HairstyleProvider):
         ).images[0]
 
         gen_bgr = cv2.cvtColor(np.array(gen_pil), cv2.COLOR_RGB2BGR)
-        gen_bgr = cv2.resize(gen_bgr, (w, h), interpolation=cv2.INTER_CUBIC)
+        gen_bgr = crop_and_resize_from_square(gen_bgr, pad_meta, interpolation=cv2.INTER_CUBIC)
 
         blend_alpha = cv2.GaussianBlur(edit_mask, (17, 17), 5.5)
         blend_alpha = np.clip(blend_alpha * (1.0 - inner_face * 0.98), 0.0, 1.0)[..., None]

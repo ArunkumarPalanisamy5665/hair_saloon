@@ -20,6 +20,8 @@ ios/
 # Private storage & downloaded model weights
 storage/
 apps/ai-service/models/
+apps/ai-service/eval_photos/
+apps/ai-service/eval_output/
 *.ckpt
 *.safetensors
 *.pt

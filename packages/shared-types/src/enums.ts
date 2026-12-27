@@ -17,6 +17,12 @@ export type HairLength = z.infer<typeof HairLengthSchema>;
 export const HairTextureSchema = z.enum(['straight', 'wavy', 'curly', 'coily', 'any']);
 export type HairTexture = z.infer<typeof HairTextureSchema>;
 
+export const StylePreferenceSchema = z.enum(['all', 'feminine', 'masculine', 'unisex']);
+export type StylePreference = z.infer<typeof StylePreferenceSchema>;
+
+export const StyleCategorySchema = z.enum(['feminine', 'masculine', 'unisex']);
+export type StyleCategory = z.infer<typeof StyleCategorySchema>;
+
 export const MaintenanceLevelSchema = z.enum(['low', 'medium', 'high']);
 export type MaintenanceLevel = z.infer<typeof MaintenanceLevelSchema>;
 

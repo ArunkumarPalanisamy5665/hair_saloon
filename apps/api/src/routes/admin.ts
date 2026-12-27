@@ -2,6 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { desc, eq, sql } from 'drizzle-orm';
 import {
   HairstyleCreateSchema,
+  HairstyleUpdateSchema,
   ReportResolveSchema,
   SalonCreateSchema,
   TrendCollectionCreateSchema,
@@ -73,14 +74,15 @@ export function registerAdminRoutes(
 
   app.patch('/api/v1/admin/hairstyles/:id', { preHandler: [adminGuard] }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = request.body as Partial<{ isPublished: boolean; name: string; description: string }>;
+    const parsed = HairstyleUpdateSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid hairstyle update payload', details: parsed.error.flatten() },
+      });
+    }
     const [updated] = await db
       .update(hairstyles)
-      .set({
-        ...(typeof body.isPublished === 'boolean' ? { isPublished: body.isPublished } : {}),
-        ...(body.name ? { name: body.name } : {}),
-        ...(body.description ? { description: body.description } : {}),
-      })
+      .set(parsed.data)
       .where(eq(hairstyles.id, id))
       .returning();
 
@@ -91,7 +93,7 @@ export function registerAdminRoutes(
       action: 'hairstyle_updated',
       resourceType: 'hairstyle',
       resourceId: id,
-      metadata: body,
+      metadata: parsed.data,
     });
 
     return reply.send(updated);
