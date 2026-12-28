@@ -1,16 +1,15 @@
 """
-Fixed Self-Hosted Landmark-Aligned Hairstyle Compositor (Non-Generative Fallback).
+Enhanced Self-Hosted Landmark-Aligned Hairstyle & Beard Compositor (Zero-Cost Local Engine).
 
-Root causes fixed from the previous version:
-1. Clamped float32 warped pixels to [0, 255] BEFORE uint8 conversion so cubic
-   interpolation overshoot never wraps into neon cyan/blue/yellow speckles.
-2. Used linear interpolation (INTER_LINEAR) for color warping to prevent ringing.
-3. Excluded dark/low-confidence fringe pixels from the alpha mask and applied a
-   gradual forehead feathering ramp so no harsh dark horizontal band appears.
-4. Restricted old-hair inpainting strictly to small outer margins so white walls
-   and door frames do not get smeared into gray halos.
-5. Preserves glasses, eyes, eyebrows, nose, mouth, and skin tone via MediaPipe
-   inner-face protection.
+Key CV improvements over the flat-patch version:
+1. Removes the fake flat brown "bald oval" forehead patch and hard Telea black smear.
+2. Uses skin-aware reference hair mask cleanup (rejects background/wall/skin leakage)
+   with feathered edge blending so new hair sits naturally around the real forehead.
+3. Preserves glasses, eyes, eyebrows, nose, lips, and forehead skin via MediaPipe
+   inner-face protection with a soft brow-to-hairline transition ramp.
+4. Replaces the flat solid-color beard/moustache polygon with procedural directional
+   facial-hair strand texture (Gaussian noise + angled motion kernels + tapered cheek/lip
+   alpha falloff) so beards, stubble, and moustaches (meesai) look textured and natural.
 """
 
 from __future__ import annotations
@@ -30,6 +29,23 @@ from app.providers.base import (
     ProviderResult,
 )
 from app.segmentation.hair_segmenter import HairSegmenter
+
+
+def _directional_kernel(length: int, angle_deg: float) -> np.ndarray:
+    """Creates a normalized linear motion-blur kernel for directional hair strands."""
+    k = max(3, length | 1)
+    kernel = np.zeros((k, k), dtype=np.float32)
+    center = k // 2
+    rad = math.radians(angle_deg)
+    dx = math.cos(rad)
+    dy = math.sin(rad)
+    for t in np.linspace(-center, center, k * 2):
+        x = int(round(center + t * dx))
+        y = int(round(center + t * dy))
+        if 0 <= x < k and 0 <= y < k:
+            kernel[y, x] = 1.0
+    s = float(np.sum(kernel))
+    return kernel / s if s > 0 else kernel
 
 
 class LandmarkCompositeProvider(HairstyleProvider):
@@ -77,7 +93,7 @@ class LandmarkCompositeProvider(HairstyleProvider):
         user_bgr: np.ndarray,
         user_hair_mask: np.ndarray,
     ) -> np.ndarray:
-        """Safely matches L* luminance in LAB space with strict [0, 255] clamping."""
+        """Matches L* luminance and subtly adapts a*/b* warmth with strict [0, 255] clamping."""
         safe_hair_u8 = np.clip(hair_bgr, 0.0, 255.0).astype(np.uint8)
         ref_lab = cv2.cvtColor(safe_hair_u8, cv2.COLOR_BGR2LAB).astype(np.float32)
         usr_lab = cv2.cvtColor(user_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -90,36 +106,70 @@ class LandmarkCompositeProvider(HairstyleProvider):
         ref_l_mean = float(np.mean(ref_lab[..., 0][ref_pixels]))
         if np.any(usr_pixels):
             usr_l_mean = float(np.mean(usr_lab[..., 0][usr_pixels]))
+            usr_a_mean = float(np.mean(usr_lab[..., 1][usr_pixels]))
+            usr_b_mean = float(np.mean(usr_lab[..., 2][usr_pixels]))
+            ref_a_mean = float(np.mean(ref_lab[..., 1][ref_pixels]))
+            ref_b_mean = float(np.mean(ref_lab[..., 2][ref_pixels]))
+            ref_lab[..., 1] = np.clip(ref_lab[..., 1] + np.clip((usr_a_mean - ref_a_mean) * 0.18, -10.0, 10.0), 0.0, 255.0)
+            ref_lab[..., 2] = np.clip(ref_lab[..., 2] + np.clip((usr_b_mean - ref_b_mean) * 0.18, -10.0, 10.0), 0.0, 255.0)
         else:
             usr_l_mean = float(np.mean(usr_lab[..., 0])) * 0.65
 
-        delta_l = float(np.clip((usr_l_mean - ref_l_mean) * 0.35, -30.0, 30.0))
+        delta_l = float(np.clip((usr_l_mean - ref_l_mean) * 0.45, -38.0, 38.0))
         ref_lab[..., 0] = np.clip(ref_lab[..., 0] + delta_l, 0.0, 255.0)
         relight_u8 = cv2.cvtColor(np.clip(ref_lab, 0.0, 255.0).astype(np.uint8), cv2.COLOR_LAB2BGR)
         return relight_u8.astype(np.float32)
 
+    @staticmethod
+    def _clean_reference_hair_mask(reference_bgr: np.ndarray, raw_mask: np.ndarray) -> np.ndarray:
+        """
+        Refines the reference hair mask by removing isolated noise specks and
+        skin-colored bleed pixels so the transferred hairstyle stays crisp.
+        """
+        mask = np.clip((raw_mask - 0.30) / 0.70, 0.0, 1.0)
+        binary = (mask > 0.25).astype(np.uint8) * 255
+        # Keep only meaningful connected components (drop tiny wall/ear specks)
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+        if num_labels > 1:
+            areas = stats[1:, cv2.CC_STAT_AREA]
+            max_area = int(np.max(areas)) if areas.size > 0 else 0
+            keep = np.zeros_like(binary)
+            for idx in range(1, num_labels):
+                if stats[idx, cv2.CC_STAT_AREA] >= max(150, int(max_area * 0.08)):
+                    keep[labels == idx] = 255
+            keep = cv2.erode(keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
+            mask = mask * (keep.astype(np.float32) / 255.0)
+
+        # Suppress obvious bright skin-colored bleed near mask boundary (YCrCb skin range)
+        ycrcb = cv2.cvtColor(reference_bgr, cv2.COLOR_BGR2YCrCb)
+        skin_like = (
+            (ycrcb[..., 0] > 95)
+            & (ycrcb[..., 1] >= 133) & (ycrcb[..., 1] <= 173)
+            & (ycrcb[..., 2] >= 77) & (ycrcb[..., 2] <= 127)
+        ).astype(np.float32)
+        mask = mask * (1.0 - 0.75 * skin_like)
+        return np.clip(cv2.GaussianBlur(mask, (7, 7), 1.8), 0.0, 1.0)
+
     def _build_protected_face_mask(self, shape_hw: tuple[int, int], landmarks_px: np.ndarray) -> np.ndarray:
         """
-        Protects inner face + glasses/eyebrow zone strictly so no hair band overlaps
-        eyebrows, glasses frames, eyes, nose, or lips.
+        Protects inner face, eyebrows, eyes, glasses frames, nose, and lips cleanly
+        with a soft forehead-to-brow transition ramp.
         """
         h, w = shape_hw
         inner_face = HairSegmenter.get_inner_face_mask((h, w), landmarks_px)
 
-        # Protect brow-to-glasses strip cleanly using soft vertical ramp above eyebrows
         brow_y = float(min(landmarks_px[70][1], landmarks_px[300][1], landmarks_px[105][1], landmarks_px[334][1]))
         forehead_y = float(landmarks_px[10][1])
-        ramp_top = max(0.0, forehead_y - 4.0)
-        ramp_bot = max(ramp_top + 8.0, brow_y - 2.0)
+        ramp_top = max(0.0, forehead_y - 2.0)
+        ramp_bot = max(ramp_top + 10.0, brow_y - 3.0)
 
         ys = np.arange(h, dtype=np.float32)[:, None]
         vertical_face_guard = np.clip((ys - ramp_top) / max(1.0, ramp_bot - ramp_top), 0.0, 1.0)
-        # Apply vertical guard inside face width only
-        face_left = max(0.0, float(landmarks_px[234][0]) - 8.0)
-        face_right = min(float(w), float(landmarks_px[454][0]) + 8.0)
+        face_left = max(0.0, float(landmarks_px[234][0]) - 6.0)
+        face_right = min(float(w), float(landmarks_px[454][0]) + 6.0)
         xs = np.arange(w, dtype=np.float32)[None, :]
         horiz_guard = ((xs >= face_left) & (xs <= face_right)).astype(np.float32)
-        horiz_guard = cv2.GaussianBlur(horiz_guard, (21, 1), 6.0)
+        horiz_guard = cv2.GaussianBlur(horiz_guard, (23, 1), 7.0)
 
         combined = np.maximum(inner_face, vertical_face_guard * horiz_guard)
         return np.clip(combined, 0.0, 1.0)
@@ -138,10 +188,6 @@ class LandmarkCompositeProvider(HairstyleProvider):
         if np.sum(ref_hair_mask > 0.35) < 200:
             return None
 
-        # Tighten reference mask to avoid low-confidence dark fringe bleed
-        ref_clean_mask = np.clip((ref_hair_mask - 0.25) / 0.75, 0.0, 1.0)
-
-        usr_center, usr_w, usr_h, usr_angle = self._estimate_head_anchor(landmarks_px)
         ref_landmarks = None
         if self._analyzer is not None:
             try:
@@ -152,9 +198,11 @@ class LandmarkCompositeProvider(HairstyleProvider):
                     ref_hair_mask = self._segmenter.get_hair_probability_mask(reference_bgr)
                     if np.sum(ref_hair_mask > 0.35) < 200:
                         return None
-                    ref_clean_mask = np.clip((ref_hair_mask - 0.25) / 0.75, 0.0, 1.0)
             except Exception:
                 ref_landmarks = None
+
+        ref_clean_mask = self._clean_reference_hair_mask(reference_bgr, ref_hair_mask)
+        usr_center, usr_w, usr_h, usr_angle = self._estimate_head_anchor(landmarks_px)
 
         if ref_landmarks is not None:
             ref_center, ref_fw, ref_fh, ref_angle = self._estimate_head_anchor(ref_landmarks)
@@ -162,7 +210,7 @@ class LandmarkCompositeProvider(HairstyleProvider):
             angle_diff = float(np.clip(usr_angle - ref_angle, -18.0, 18.0))
             m = cv2.getRotationMatrix2D((float(ref_center[0]), float(ref_center[1])), -angle_diff, scale)
             m[0, 2] += float(usr_center[0] - ref_center[0])
-            m[1, 2] += float(usr_center[1] - ref_center[1]) - usr_h * 0.03
+            m[1, 2] += float(usr_center[1] - ref_center[1]) - usr_h * 0.04
 
             canvas_hair = cv2.warpAffine(
                 reference_bgr.astype(np.float32),
@@ -181,6 +229,8 @@ class LandmarkCompositeProvider(HairstyleProvider):
             )
         else:
             ys, xs = np.where(ref_clean_mask > 0.30)
+            if ys.size == 0:
+                return None
             rx0, rx1 = int(np.min(xs)), int(np.max(xs))
             ry0, ry1 = int(np.min(ys)), int(np.max(ys))
             ref_crop = reference_bgr[ry0 : ry1 + 1, rx0 : rx1 + 1]
@@ -209,75 +259,45 @@ class LandmarkCompositeProvider(HairstyleProvider):
 
         # Clamp strictly to avoid any interpolation overshoot before LAB conversion
         canvas_hair = np.clip(canvas_hair, 0.0, 255.0)
-        canvas_mask = cv2.GaussianBlur(canvas_mask, (11, 11), 3.0)
-        canvas_mask = np.clip(canvas_mask, 0.0, 1.0)
+        canvas_mask = np.clip(cv2.GaussianBlur(canvas_mask, (13, 13), 3.6), 0.0, 1.0)
 
-        # Sample real skin tone (forehead center + upper cheeks, avoiding glasses/hair)
-        skin_pts = []
-        for idx in (10, 151, 9, 108, 337, 116, 345, 50, 280):
-            px = int(np.clip(round(float(landmarks_px[idx][0])), 0, w - 1))
-            py = int(np.clip(round(float(landmarks_px[idx][1])), 0, h - 1))
-            patch = bgr_image[max(0, py - 3) : min(h, py + 4), max(0, px - 3) : min(w, px + 4)]
-            if patch.size > 0:
-                skin_pts.append(np.median(patch.reshape(-1, 3), axis=0))
-        skin_bgr = (
-            np.median(np.array(skin_pts, dtype=np.float32), axis=0)
-            if skin_pts
-            else np.array([150.0, 170.0, 195.0], dtype=np.float32)
-        )
+        # Keep the original portrait cleanly — no flat brown forehead patch and no black Telea smear.
+        base_img = bgr_image.copy()
 
-        # Build a clean head/forehead "bald base" zone (temple-to-temple above brows)
-        brow_y = float(min(landmarks_px[70][1], landmarks_px[300][1], landmarks_px[105][1], landmarks_px[334][1]))
-        head_cx = float((landmarks_px[234][0] + landmarks_px[454][0]) * 0.5)
-        head_rx = max(20.0, float(usr_w) * 0.58)
-        head_ry = max(24.0, float(usr_h) * 0.50)
-        head_cy = max(0.0, brow_y - head_ry * 0.32)
+        # Softly suppress only long stray hair overlapping far below the shoulders onto clothing
+        chin_y = float(landmarks_px[152][1])
+        below_chin_fade = np.clip(1.0 - (np.arange(h, dtype=np.float32)[:, None] - (chin_y + usr_h * 0.45)) / max(18.0, usr_h * 0.45), 0.0, 1.0)
+        effective_mask = canvas_mask * np.where(canvas_mask > 0.2, 1.0, below_chin_fade)
 
-        yy, xx = np.ogrid[:h, :w]
-        head_ell = (((xx - head_cx) / head_rx) ** 2 + ((yy - head_cy) / head_ry) ** 2 <= 1.0).astype(np.float32)
-        head_ell = cv2.GaussianBlur(head_ell, (17, 17), 5.0)
-        above_brow = np.clip((brow_y - yy.astype(np.float32)) / 18.0, 0.0, 1.0)
-        bald_zone = head_ell * above_brow
-
-        # Step 1: Replace old hair inside the forehead/head zone with a soft skin-tone bald base
-        # (prevents INPAINT_TELEA from smearing black hair across the forehead).
-        old_hair_mask = np.clip((hair_mask - 0.28) / 0.72, 0.0, 1.0)
-        old_hair_soft = cv2.GaussianBlur(old_hair_mask, (13, 13), 4.0)
-        bald_alpha = np.clip(old_hair_soft * bald_zone * (1.0 - protected_face), 0.0, 1.0)[..., None]
-
-        # Add gentle lighting gradient across the bald base so it doesn't look flat
-        gray_norm = cv2.GaussianBlur(
-            cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0,
-            (25, 25),
-            8.0,
-        )
-        skin_luma = max(0.15, float(np.mean(skin_bgr)) / 255.0)
-        shade_factor = np.clip(0.88 + (gray_norm - skin_luma) * 0.35, 0.78, 1.12)[..., None]
-        bald_layer = np.clip(skin_bgr.reshape(1, 1, 3) * shade_factor, 0.0, 255.0)
-        base_img_f = bgr_image.astype(np.float32) * (1.0 - bald_alpha) + bald_layer * bald_alpha
-        base_img = np.clip(base_img_f, 0.0, 255.0).astype(np.uint8)
-
-        # Clean only small outer-edge hair remnants against the wall/background (outside bald forehead zone)
-        outer_old = (
-            (hair_mask > 0.40)
-            & (canvas_mask < 0.22)
-            & (bald_zone < 0.15)
-            & (protected_face < 0.2)
-        ).astype(np.uint8) * 255
-        if np.any(outer_old):
-            outer_old = cv2.dilate(outer_old, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
-            base_img = cv2.inpaint(base_img, outer_old, 5, cv2.INPAINT_TELEA)
-
-        # Step 2: Blend the new hairstyle cleanly on top of the skin-tone bald base
-        effective_mask = canvas_mask
-
-        # Safe luminance matching
+        # Match luminance & subtle tone warmth to the user's lighting
         relit_hair = self._match_lab_lighting(canvas_hair, effective_mask, bgr_image, hair_mask)
 
-        # Soft feathered blend respecting protected face + glasses + eyebrows
+        # Feathered blend preserving forehead skin, eyebrows, glasses, eyes, nose, and mouth
         blend_alpha = np.clip(effective_mask * (1.0 - protected_face), 0.0, 1.0)[..., None]
         composed = base_img.astype(np.float32) * (1.0 - blend_alpha) + relit_hair * blend_alpha
         return np.clip(composed, 0.0, 255.0).astype(np.uint8)
+
+    @staticmethod
+    def _build_strand_texture(h: int, w: int, seed: int = 42) -> np.ndarray:
+        """
+        Generates realistic fine directional facial-hair strand texture using
+        deterministic noise filtered with left/right angled motion kernels.
+        """
+        rng = np.random.default_rng(seed)
+        raw_noise = rng.normal(loc=0.5, scale=0.28, size=(h, w)).astype(np.float32)
+        raw_noise = np.clip(raw_noise, 0.0, 1.0)
+
+        k_left = _directional_kernel(9, 108.0)
+        k_right = _directional_kernel(9, 72.0)
+        strands_l = cv2.filter2D(raw_noise, -1, k_left)
+        strands_r = cv2.filter2D(raw_noise, -1, k_right)
+
+        xs = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+        strand_field = strands_l * (1.0 - xs) + strands_r * xs
+        # Contrast-stretch so individual hairs read crisply against skin
+        strand_field = np.clip((strand_field - 0.36) / 0.34, 0.0, 1.0)
+        # Sparse fine coverage mixed with soft base shadow
+        return np.clip(0.28 + strand_field * 0.72, 0.0, 1.0)
 
     @staticmethod
     def _apply_beard_style(
@@ -307,6 +327,11 @@ class LandmarkCompositeProvider(HairstyleProvider):
         if add_moustache and category not in ("moustache", "clean"):
             moustache_mask = HairSegmenter.get_beard_region_mask((h, w), landmarks_px, "moustache")
             beard_mask = np.maximum(beard_mask, moustache_mask)
+
+        # Feather edges widely so there is NEVER a hard horizontal line across the cheeks
+        beard_mask = cv2.GaussianBlur(beard_mask, (19, 19), 6.0)
+        beard_mask = np.clip(beard_mask, 0.0, 1.0)
+
         if category == "clean":
             cheek_pts = landmarks_px[[116, 345]].astype(np.int32)
             cheek_color = np.mean(
@@ -318,18 +343,25 @@ class LandmarkCompositeProvider(HairstyleProvider):
             alpha = (beard_mask * 0.72)[..., None]
             return np.clip(bgr_image.astype(np.float32) * (1.0 - alpha) + skin_tint * alpha, 0, 255).astype(np.uint8)
 
+        # Match hair color naturally from the user's real hair (darkened slightly like natural beard hair)
         hair_pixels = hair_mask > 0.4
         hair_bgr = (
             np.median(bgr_image[hair_pixels], axis=0).astype(np.float32)
             if np.any(hair_pixels)
-            else np.array([32.0, 34.0, 42.0], dtype=np.float32)
+            else np.array([28.0, 28.0, 32.0], dtype=np.float32)
         )
+        hair_bgr = np.clip(hair_bgr * 0.85, 14.0, 180.0)
+
+        # Multiply hair tone by local face shading AND directional hair-strand texture
         gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-        shade = np.clip(0.55 + gray * 0.75, 0.45, 1.25)[..., None]
-        density = {"stubble": 0.34, "moustache": 0.60, "goatee": 0.65, "short": 0.62, "full": 0.75}[category]
+        shade = np.clip(0.50 + gray * 0.78, 0.42, 1.22)[..., None]
+        strands = LandmarkCompositeProvider._build_strand_texture(h, w)
+        density_map = {"stubble": 0.36, "moustache": 0.62, "goatee": 0.64, "short": 0.60, "full": 0.74}
+        density = density_map[category]
 
         beard_layer = np.clip(hair_bgr.reshape(1, 1, 3) * shade, 0.0, 255.0)
-        alpha = (beard_mask * density)[..., None]
+        # Strand-modulated alpha lets real skin peek between hairs for natural blending
+        alpha = np.clip(beard_mask * strands * density, 0.0, 0.82)[..., None]
         return np.clip(bgr_image.astype(np.float32) * (1.0 - alpha) + beard_layer * alpha, 0, 255).astype(np.uint8)
 
     def generate(self, req: ProviderRequest) -> ProviderResult:
@@ -363,7 +395,7 @@ class LandmarkCompositeProvider(HairstyleProvider):
             result_bgr=working,
             provider_id=self.provider_id,
             model_name=self.name,
-            model_version="2.1.0",
+            model_version="2.2.0",
             is_generative=False,
             estimated_cost_usd=self.estimated_cost_usd,
         )

@@ -77,7 +77,7 @@ def test_landmark_compositor_clamps_and_preserves_identity(monkeypatch) -> None:
     assert out.result_bgr.shape == img.shape
     assert out.result_bgr.dtype == np.uint8
     assert out.provider_id == "landmark_composite"
-    assert out.model_version == "2.1.0"
+    assert out.model_version == "2.2.0"
     assert out.is_generative is False
 
     inner_mask = HairSegmenter.get_inner_face_mask(img.shape[:2], fa.landmarks_px) > 0.75

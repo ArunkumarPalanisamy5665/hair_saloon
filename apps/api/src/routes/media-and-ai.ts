@@ -404,7 +404,7 @@ export function registerMediaAndAiRoutes(
         cachedJob &&
         (cachedJob.modelName === 'StyleAI Landmark-Aligned Hairstyle & Beard Compositor' ||
           (cachedJob.modelName === 'StyleAI Landmark-Aligned Compositor (Non-Generative Preview)' &&
-            cachedJob.modelVersion !== '2.1.0'));
+            cachedJob.modelVersion !== '2.2.0'));
 
       if (cachedJob && cachedJob.resultAssetId && !isOldCompositorResult) {
         return reply.send({
